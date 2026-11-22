@@ -5354,7 +5354,7 @@ static void functMenu(uint8_t state)
 // ##############################################################################################
 // Shift + Pattern: enter / leave. Pads: 12 columns x 4 rows, pad = row * 12 + col.
 // Columns 0-7 = 32 steps of the current page of the selected track.
-// Row 0, columns 8-11 = pages 1-4. Other function pads are unused.
+// Row 3 (bottom), columns 8-11 = pages 1-4. Other function pads are unused.
 // A pad turns a trig on or off by writing only step.note (and step.instrument when it turns
 // the trig on). fx[0], fx[1], volume and micromove are never touched.
 
@@ -5486,7 +5486,7 @@ void cPatternEditor::matrixPadEvent(uint8_t pad, uint8_t state)
 
     if (col >= kMatrixStepCols)
     {
-        if (row == 0 && state == buttonPress)
+        if (row == kMatrixRows - 1 && state == buttonPress)
         {
             if (buttons->isButtonPressed(interfaceButtonShift))
             {
@@ -5664,10 +5664,10 @@ void cPatternEditor::matrixLightUp()
         }
     }
 
-    // page pads: row 0, columns 8-11
+    // page pads: bottom row, columns 8-11
     for (uint8_t p = 0; p < kMatrixPages; p++)
     {
-        uint8_t pad = kMatrixStepCols + p;
+        uint8_t pad = (kMatrixRows - 1) * kMatrixCols + kMatrixStepCols + p;
         bool pageExists = (p * kMatrixStepsPerPage) <= tr->length;
         if (p == matrixPage)
             padsBacklight.setBackLayer(1, mtConfig.values.padsLightFront, pad);
@@ -5675,7 +5675,8 @@ void cPatternEditor::matrixLightUp()
             padsBacklight.setBackLayer(1, mtConfig.values.padsLightBackDim, pad);
     }
 
-    // Follow indicator: row 1, column 8
+    // Follow indicator: row 2, column 8 (temporary: this pad becomes a layer pad later)
     if (matrixFollow)
-        padsBacklight.setBackLayer(1, mtConfig.values.padsLightFront, kMatrixCols + kMatrixStepCols);
+        padsBacklight.setBackLayer(1, mtConfig.values.padsLightFront,
+                                   2 * kMatrixCols + kMatrixStepCols);
 }
