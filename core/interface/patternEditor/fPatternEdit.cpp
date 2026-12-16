@@ -272,7 +272,7 @@ void cPatternEditor::update()
     showLength();
 
     // MATRIX PROTOTYPE: the pads follow the playhead even when it is off screen
-    if (matrixMode &&
+    if (matrixMode && mtPopups.getStepPopupState() == stepPopupNone && fillState == 0 &&
         sequencer.ptrPlayer->track[trackerPattern.actualTrack].actual_pos != matrixLastPlayStep)
     {
         matrixLightUp();
@@ -1117,6 +1117,16 @@ void cPatternEditor::cancelPopups()
 
         // wylacz ukrywanie czesci patternu pod popupem
         PTE->trackerPattern.popupMode &= ~(2 | 4);
+
+        // MATRIX PROTOTYPE (D-14): stay in Matrix mode after closing a native popup
+        if (matrixMode && !fillState)
+        {
+            matrixHeldMask = 0;
+            matrixCreatedMask = 0;
+            matrixHeldEdited = false;
+            matrixShowTitleBar();
+            lightUpPadBoard();
+        }
 
         if (fillState)
         {
@@ -2033,7 +2043,8 @@ void functEncoder(int16_t value)
     }
 
     // MATRIX PROTOTYPE: encoder edits the note of the held step pads
-    if (PTE->matrixMode && PTE->matrixHeldMask != 0 && PTE->selectedPlace < 0)
+    if (PTE->matrixMode && PTE->matrixHeldMask != 0 && PTE->selectedPlace < 0 &&
+        mtPopups.getStepPopupState() == stepPopupNone && PTE->fillState == 0)
     {
         PTE->matrixEncoder(value);
         return;
@@ -4281,7 +4292,7 @@ void cPatternEditor::lightUpPadBoard()
 
     //--------------------------------------------
 
-    if (matrixMode)
+    if (matrixMode && mtPopups.getStepPopupState() == stepPopupNone && fillState == 0)
     {
         matrixLightUp();
         return;
@@ -4687,8 +4698,8 @@ static void functPads(uint8_t pad, uint8_t state, int16_t velo)
         return;
     }
 
-    // MATRIX PROTOTYPE: pads are owned by the matrix sub-mode
-    if (PTE->matrixMode)
+    // MATRIX PROTOTYPE: pads are owned by the matrix sub-mode (unless a native popup is open, D-14)
+    if (PTE->matrixMode && mtPopups.getStepPopupState() == stepPopupNone && PTE->fillState == 0)
     {
         PTE->matrixPadEvent(pad, state);
         return;
