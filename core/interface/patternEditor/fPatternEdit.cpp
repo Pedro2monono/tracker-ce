@@ -5367,9 +5367,11 @@ static constexpr uint8_t kMatrixLayerTrig = 0;
 static constexpr uint8_t kMatrixLayerVelocity = 1;
 static constexpr uint8_t kMatrixLayerMicro = 2;
 static constexpr uint8_t kMatrixLayerChance = 3;
-static constexpr uint8_t kMatrixLayersAvailable = 4; // layers coded so far (index = row * 4 + col - 8)
+static constexpr uint8_t kMatrixLayerRoll = 4;
+static constexpr uint8_t kMatrixLayersAvailable = 5; // layers coded so far (index = row * 4 + col - 8)
 static const char* const kMatrixLayerNames[kMatrixLayersAvailable] = {"Trig", "Velocity",
-                                                                       "Microtiming", "Chance"};
+                                                                       "Microtiming", "Chance",
+                                                                       "Roll"};
 
 // pad of a layer: rows 0-2, columns 8-11 of the 4x4 zone
 static inline uint8_t matrixLayerPadIndex(uint8_t layer)
@@ -5485,6 +5487,77 @@ static void matrixChanceLabel(char* out, size_t len, int16_t val)
                  1 + idx / cycleSteps,
                  1 + idx % cycleSteps);
     }
+}
+
+// Roll: absent or period 0 reads as 0 (no roll). Flam preset = v2 (2 hits/step, volDown).
+static constexpr uint8_t kMatrixRollStride = Sequencer::strFxConsts::ROLL_PERIOD_MAX + 1; // 9
+static constexpr uint8_t kMatrixRollTypes = Sequencer::strFxConsts::rollNoteDir_max + 1;  // 6
+static constexpr uint8_t kMatrixRollActiveMax =
+  Sequencer::strFxConsts::ROLL_PERIOD_MAX * kMatrixRollTypes; // 48
+static constexpr uint8_t kMatrixRollFlamValue =
+  Sequencer::strFxConsts::rollType_volDown * kMatrixRollStride +
+  Sequencer::strFxConsts::ROLL_PERIOD_1_2; // v2 (11)
+
+static int16_t matrixRollValue(const Sequencer::strPattern::strTrack::strStep& step)
+{
+    int8_t slot = matrixFindFxSlot(step, Sequencer::strFxConsts::FX_TYPE_ROLL);
+    if (slot < 0)
+        return 0;
+    uint8_t v = step.fx[slot].value;
+    return (v % kMatrixRollStride == Sequencer::strFxConsts::ROLL_PERIOD_NONE) ? 0 : (int16_t)v;
+}
+
+// Dense index 0 = none, 1..48 = active values skipping dead *0 periods (v0, V0, n0, N0, R0).
+// Slow turn (|value| == 1): step through periods/types. Fast turn (|value| > 1): jump by roll type.
+static int16_t matrixRollMove(int16_t cur, int16_t value)
+{
+    using Fx = Sequencer::strFxConsts;
+    int idx = 0;
+    if (cur > 0 && (cur % kMatrixRollStride) != Fx::ROLL_PERIOD_NONE)
+        idx = (cur / kMatrixRollStride) * Fx::ROLL_PERIOD_MAX + (cur % kMatrixRollStride);
+
+    int nextIdx = idx;
+    if (value >= -1 && value <= 1)
+    {
+        nextIdx = clamp<int>(idx + value, 0, kMatrixRollActiveMax);
+    }
+    else if (value > 1)
+    {
+        nextIdx = (idx == 0) ? 1 : std::min<int>(idx + Fx::ROLL_PERIOD_MAX, kMatrixRollActiveMax);
+    }
+    else
+    {
+        nextIdx = (idx <= Fx::ROLL_PERIOD_MAX) ? 0 : (idx - Fx::ROLL_PERIOD_MAX);
+    }
+
+    if (nextIdx <= 0)
+        return 0;
+    int z = nextIdx - 1;
+    return (z / Fx::ROLL_PERIOD_MAX) * kMatrixRollStride + (z % Fx::ROLL_PERIOD_MAX) + 1;
+}
+
+static void matrixRollLabel(char* out, size_t len, int16_t val)
+{
+    static constexpr uint8_t kPeriods[kMatrixRollStride] = {0, 1, 2, 3, 4, 6, 8, 12, 16};
+    static constexpr char kTypes[kMatrixRollTypes] = {' ', 'v', 'V', 'n', 'N', 'R'};
+
+    uint8_t period = (val > 0) ? (uint8_t)(val % kMatrixRollStride) : 0;
+    if (period == 0)
+    {
+        snprintf(out, len, " : none");
+        return;
+    }
+    if (val == kMatrixRollFlamValue)
+    {
+        snprintf(out, len, " : v2 (Flam)");
+        return;
+    }
+    uint8_t type = (uint8_t)(val / kMatrixRollStride);
+    char tc = (type < kMatrixRollTypes) ? kTypes[type] : '?';
+    if (tc == ' ')
+        snprintf(out, len, " : %u", kPeriods[period]);
+    else
+        snprintf(out, len, " : %c%u", tc, kPeriods[period]);
 }
 
 void cPatternEditor::matrixValidateStash()
@@ -5667,6 +5740,11 @@ void cPatternEditor::matrixPadEvent(uint8_t pad, uint8_t state)
             newFileManager.setActualPatternStructChanged();
             matrixPreview(track, stepIdx);
         }
+        else if (step->note >= 0 && matrixLayer == kMatrixLayerRoll &&
+                 buttons->isButtonPressed(interfaceButtonShift))
+        {
+            matrixRollToggleFlam(track, stepIdx);
+        }
 
         trackerPattern.actualStep = stepIdx; // screen cursor follows the touched step
         refreshPattern();
@@ -5736,7 +5814,15 @@ void cPatternEditor::matrixShowTitleBar()
         auto* st = &sequencer.getPatternToUI()
                       ->track[trackerPattern.actualTrack]
                       .step[matrixLastTouched];
-        if (st->note >= 0 && matrixLayer == kMatrixLayerChance)
+        if (st->note >= 0 && matrixLayer == kMatrixLayerRoll)
+        {
+            const auto& tr = sequencer.getPatternToUI()->track[trackerPattern.actualTrack];
+            if (matrixAllocFxSlot(tr, *st, Sequencer::strFxConsts::FX_TYPE_ROLL) < 0)
+                snprintf(value, sizeof(value), " : FX full");
+            else
+                matrixRollLabel(value, sizeof(value), matrixRollValue(*st));
+        }
+        else if (st->note >= 0 && matrixLayer == kMatrixLayerChance)
         {
             const auto& tr = sequencer.getPatternToUI()->track[trackerPattern.actualTrack];
             if (matrixAllocFxSlot(tr, *st, Sequencer::strFxConsts::FX_TYPE_CHANCE) < 0)
@@ -5932,8 +6018,112 @@ void cPatternEditor::matrixChanceEncoder(int16_t value)
     matrixLightUp();
 }
 
+// Shift + trig in Roll layer: toggle the Flam preset (v2 = 2 hits/step, volDown).
+void cPatternEditor::matrixRollToggleFlam(uint8_t track, uint16_t stepIdx)
+{
+    static constexpr uint8_t kType = Sequencer::strFxConsts::FX_TYPE_ROLL;
+    Sequencer::strPattern::strTrack* tr = &sequencer.getPatternToUI()->track[track];
+    auto* step = &tr->step[stepIdx];
+
+    int8_t slot = matrixAllocFxSlot(*tr, *step, kType);
+    if (slot < 0)
+        return;
+
+    newFileManager.storePatternUndoRevision();
+    if (matrixRollValue(*step) == kMatrixRollFlamValue)
+    {
+        for (uint8_t s = 0; s < 2; s++)
+        {
+            if (step->fx[s].type == kType)
+            {
+                step->fx[s].type = Sequencer::strFxConsts::FX_TYPE_NONE;
+                step->fx[s].value = 0;
+            }
+        }
+    }
+    else
+    {
+        step->fx[slot].type = kType;
+        step->fx[slot].value = kMatrixRollFlamValue;
+    }
+    newFileManager.setActualPatternStructChanged();
+    matrixPreview(track, stepIdx);
+}
+
+// Roll layer: held trigs + encoder = relative change of FX_TYPE_ROLL.
+// Absent = no roll; returning below const 1 removes the FX and frees its slot.
+void cPatternEditor::matrixRollEncoder(int16_t value)
+{
+    static constexpr uint8_t kType = Sequencer::strFxConsts::FX_TYPE_ROLL;
+    uint8_t track = trackerPattern.actualTrack;
+    Sequencer::strPattern::strTrack* tr = &sequencer.getPatternToUI()->track[track];
+    int16_t lastStep = -1;
+
+    for (uint8_t pad = 0; pad < kMatrixRows * kMatrixCols; pad++)
+    {
+        if (!(matrixHeldMask & (1ULL << pad)))
+            continue;
+        uint8_t row = pad / kMatrixCols;
+        uint8_t col = pad % kMatrixCols;
+        if (col >= kMatrixStepCols)
+            continue;
+        uint16_t stepIdx = matrixPage * kMatrixStepsPerPage + row * kMatrixStepCols + col;
+        if (stepIdx > tr->length || stepIdx > Sequencer::MAXSTEP)
+            continue;
+        auto* step = &tr->step[stepIdx];
+        if (step->note < 0)
+            continue;
+
+        int8_t slot = matrixAllocFxSlot(*tr, *step, kType);
+        if (slot < 0)
+            continue;
+        int16_t cur = matrixRollValue(*step);
+        int16_t next = matrixRollMove(cur, value);
+        if (next == cur)
+            continue;
+
+        if (!matrixHeldEdited)
+            newFileManager.storePatternUndoRevision();
+        matrixHeldEdited = true;
+
+        if (next == 0)
+        {
+            for (uint8_t s = 0; s < 2; s++)
+            {
+                if (step->fx[s].type == kType)
+                {
+                    step->fx[s].type = Sequencer::strFxConsts::FX_TYPE_NONE;
+                    step->fx[s].value = 0;
+                }
+            }
+        }
+        else
+        {
+            step->fx[slot].type = kType;
+            step->fx[slot].value = (uint8_t)next;
+        }
+        lastStep = stepIdx;
+    }
+
+    if (lastStep < 0)
+        return;
+
+    newFileManager.setActualPatternStructChanged();
+    matrixLastTouched = lastStep;
+    trackerPattern.actualStep = lastStep;
+    refreshPattern();
+    matrixPreview(track, lastStep);
+    matrixShowTitleBar();
+    matrixLightUp();
+}
+
 void cPatternEditor::matrixEncoder(int16_t value)
 {
+    if (matrixLayer == kMatrixLayerRoll)
+    {
+        matrixRollEncoder(value);
+        return;
+    }
     if (matrixLayer == kMatrixLayerChance)
     {
         matrixChanceEncoder(value);
@@ -6069,6 +6259,19 @@ void cPatternEditor::matrixLightUp()
                     // brightness follows the delay: absent / 0 = on the grid = dimmest
                     int16_t m = tr->step[stepIdx].micromove;
                     level = 4 + ((m < 0 ? 0 : m) * (mtConfig.values.padsLightFront - 4)) / 100;
+                }
+                if (matrixLayer == kMatrixLayerRoll)
+                {
+                    // brightness follows roll density: absent = dim (4), 1..16 = 6..front
+                    int16_t r = matrixRollValue(tr->step[stepIdx]);
+                    int16_t period = r % kMatrixRollStride;
+                    if (period == 0)
+                        level = 4;
+                    else
+                    {
+                        int range = std::max<int>(0, (int)mtConfig.values.padsLightFront - 6);
+                        level = 6 + ((period - 1) * range) / (Sequencer::strFxConsts::ROLL_PERIOD_MAX - 1);
+                    }
                 }
                 padsBacklight.setBackLayer(1, level, pad);
             }
