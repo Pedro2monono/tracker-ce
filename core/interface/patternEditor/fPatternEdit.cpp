@@ -5365,8 +5365,10 @@ static constexpr uint8_t kMatrixStepsPerPage = kMatrixStepCols * kMatrixRows; //
 static constexpr uint8_t kMatrixPages = 4;
 static constexpr uint8_t kMatrixLayerTrig = 0;
 static constexpr uint8_t kMatrixLayerVelocity = 1;
-static constexpr uint8_t kMatrixLayersAvailable = 2; // layers coded so far (index = row * 4 + col - 8)
-static const char* const kMatrixLayerNames[kMatrixLayersAvailable] = {"Trig", "Velocity"};
+static constexpr uint8_t kMatrixLayerMicro = 2;
+static constexpr uint8_t kMatrixLayersAvailable = 3; // layers coded so far (index = row * 4 + col - 8)
+static const char* const kMatrixLayerNames[kMatrixLayersAvailable] = {"Trig", "Velocity",
+                                                                       "Microtiming"};
 
 // pad of a layer: rows 0-2, columns 8-11 of the 4x4 zone
 static inline uint8_t matrixLayerPadIndex(uint8_t layer)
@@ -5617,13 +5619,20 @@ void cPatternEditor::matrixShowTitleBar()
     titleBar->setTitle(matrixTitleLeft);
 
     char value[16] = "";
-    if (matrixLayer == kMatrixLayerVelocity && matrixHeldMask != 0 && matrixLastTouched >= 0 &&
+    if (matrixLayer != kMatrixLayerTrig && matrixHeldMask != 0 && matrixLastTouched >= 0 &&
         matrixLastTouched <= Sequencer::MAXSTEP)
     {
         auto* st = &sequencer.getPatternToUI()
                       ->track[trackerPattern.actualTrack]
                       .step[matrixLastTouched];
-        if (st->note >= 0)
+        if (st->note >= 0 && matrixLayer == kMatrixLayerMicro)
+        {
+            if (st->micromove >= 0)
+                snprintf(value, sizeof(value), " : %d", st->micromove);
+            else
+                snprintf(value, sizeof(value), " : none");
+        }
+        else if (st->note >= 0)
         {
             if (st->volume == Sequencer::STEP_VELO_OFF)
                 snprintf(value, sizeof(value), " : OFF");
@@ -5646,7 +5655,7 @@ void cPatternEditor::matrixShowTitleBar()
 // absent (-1) starts from the instrument volume; 0 and a negative move = OFF (-2);
 // OFF and a positive move = value - 1 (same rules as the native setter, applied to all held trigs).
 // Steps without a note are ignored. One Undo revision per hold gesture, only if something changes.
-void cPatternEditor::matrixVelocityEncoder(int16_t value)
+void cPatternEditor::matrixValueEncoder(int16_t value)
 {
     uint8_t track = trackerPattern.actualTrack;
     Sequencer::strPattern::strTrack* tr = &sequencer.getPatternToUI()->track[track];
@@ -5670,26 +5679,38 @@ void cPatternEditor::matrixVelocityEncoder(int16_t value)
         if (step->note < 0)
             continue;
 
-        int16_t v = step->volume;
-        if (v >= 0)
+        int16_t v;
+        int16_t cur;
+        if (matrixLayer == kMatrixLayerMicro)
         {
-            if (v == 0 && value < 0)
-                v = Sequencer::STEP_VELO_OFF;
-            else
-                v = clamp<int>(v + value, 0, 100);
-        }
-        else if (v == Sequencer::STEP_VELO_OFF)
-        {
-            if (value <= 0)
-                continue;
-            v = clamp<int>(value - 1, 0, 100);
+            // native rules: absent (-1) becomes max(value, 0); programmed = clamp(m + value, 0, 100)
+            cur = step->micromove;
+            v = (cur >= 0) ? clamp<int>(cur + value, 0, 100) : clamp<int>(value > 0 ? value : 0, 0, 100);
         }
         else
         {
-            v = clamp<int>(sequencer.getInstrumentVolume(step->instrument) + value, 0, 100);
+            cur = step->volume;
+            v = cur;
+            if (v >= 0)
+            {
+                if (v == 0 && value < 0)
+                    v = Sequencer::STEP_VELO_OFF;
+                else
+                    v = clamp<int>(v + value, 0, 100);
+            }
+            else if (v == Sequencer::STEP_VELO_OFF)
+            {
+                if (value <= 0)
+                    continue;
+                v = clamp<int>(value - 1, 0, 100);
+            }
+            else
+            {
+                v = clamp<int>(sequencer.getInstrumentVolume(step->instrument) + value, 0, 100);
+            }
         }
 
-        if (v == step->volume)
+        if (v == cur)
             continue;
         idx[n] = stepIdx;
         newVol[n] = (int8_t)v;
@@ -5704,7 +5725,12 @@ void cPatternEditor::matrixVelocityEncoder(int16_t value)
     matrixHeldEdited = true;
 
     for (uint8_t i = 0; i < n; i++)
-        tr->step[idx[i]].volume = newVol[i];
+    {
+        if (matrixLayer == kMatrixLayerMicro)
+            tr->step[idx[i]].micromove = newVol[i];
+        else
+            tr->step[idx[i]].volume = newVol[i];
+    }
 
     newFileManager.setActualPatternStructChanged();
     matrixLastTouched = idx[n - 1];
@@ -5717,9 +5743,9 @@ void cPatternEditor::matrixVelocityEncoder(int16_t value)
 
 void cPatternEditor::matrixEncoder(int16_t value)
 {
-    if (matrixLayer == kMatrixLayerVelocity)
+    if (matrixLayer == kMatrixLayerVelocity || matrixLayer == kMatrixLayerMicro)
     {
-        matrixVelocityEncoder(value);
+        matrixValueEncoder(value);
         return;
     }
 
@@ -5832,6 +5858,12 @@ void cPatternEditor::matrixLightUp()
                             vol = sequencer.getInstrumentVolume(tr->step[stepIdx].instrument);
                         level = 4 + (vol * (mtConfig.values.padsLightFront - 4)) / 100;
                     }
+                }
+                if (matrixLayer == kMatrixLayerMicro)
+                {
+                    // brightness follows the delay: absent / 0 = on the grid = dimmest
+                    int16_t m = tr->step[stepIdx].micromove;
+                    level = 4 + ((m < 0 ? 0 : m) * (mtConfig.values.padsLightFront - 4)) / 100;
                 }
                 padsBacklight.setBackLayer(1, level, pad);
             }
