@@ -5363,6 +5363,16 @@ static constexpr uint8_t kMatrixStepCols = 8;
 static constexpr uint8_t kMatrixRows = 4;
 static constexpr uint8_t kMatrixStepsPerPage = kMatrixStepCols * kMatrixRows; // 32
 static constexpr uint8_t kMatrixPages = 4;
+static constexpr uint8_t kMatrixLayerTrig = 0;
+static constexpr uint8_t kMatrixLayerVelocity = 1;
+static constexpr uint8_t kMatrixLayersAvailable = 2; // layers coded so far (index = row * 4 + col - 8)
+static const char* const kMatrixLayerNames[kMatrixLayersAvailable] = {"Trig", "Velocity"};
+
+// pad of a layer: rows 0-2, columns 8-11 of the 4x4 zone
+static inline uint8_t matrixLayerPadIndex(uint8_t layer)
+{
+    return (layer / 4) * kMatrixCols + kMatrixStepCols + (layer % 4);
+}
 
 void cPatternEditor::matrixValidateStash()
 {
@@ -5426,6 +5436,9 @@ void cPatternEditor::matrixEnter()
     matrixHeldMask = 0;
     matrixCreatedMask = 0;
     matrixHeldEdited = false;
+    matrixLayer = kMatrixLayerTrig; // P-09: default layer = Trig
+    matrixLastTouched = -1;
+    matrixShowTitleBar();
     lightUpPadBoard();
 }
 
@@ -5434,6 +5447,8 @@ void cPatternEditor::matrixExit()
     matrixMode = false;
     matrixLastPlayheadPad = -1;
     padsBacklight.clearGlobalPads(1, 1, 0);
+    showTitleBarPattern();
+    showActualParamOnBar(true);
     lightUpPadBoard();
 }
 
@@ -5497,7 +5512,12 @@ void cPatternEditor::matrixPadEvent(uint8_t pad, uint8_t state)
                 matrixFollow = false;
                 matrixPage = col - kMatrixStepCols;
             }
+            matrixShowTitleBar();
             matrixLightUp();
+        }
+        else if (row < kMatrixRows - 1 && state == buttonPress)
+        {
+            matrixLayerPad(row, col);
         }
         return;
     }
@@ -5524,7 +5544,9 @@ void cPatternEditor::matrixPadEvent(uint8_t pad, uint8_t state)
             matrixHeldEdited = false;
         matrixHeldMask |= bit;
 
-        if (step->note < 0)
+        matrixLastTouched = stepIdx;
+
+        if (step->note < 0 && matrixLayer == kMatrixLayerTrig)
         {
             newFileManager.storePatternUndoRevision();
             matrixSetStepOn(step, stepIdx);
@@ -5535,6 +5557,8 @@ void cPatternEditor::matrixPadEvent(uint8_t pad, uint8_t state)
 
         trackerPattern.actualStep = stepIdx; // screen cursor follows the touched step
         refreshPattern();
+        if (matrixLayer != kMatrixLayerTrig)
+            matrixShowTitleBar();
         matrixLightUp();
         return;
     }
@@ -5548,7 +5572,8 @@ void cPatternEditor::matrixPadEvent(uint8_t pad, uint8_t state)
         bool created = matrixCreatedMask & bit;
         matrixCreatedMask &= ~bit;
 
-        if (!created && !matrixHeldEdited && inLength && step->note >= 0)
+        if (matrixLayer == kMatrixLayerTrig && !created && !matrixHeldEdited && inLength &&
+            step->note >= 0)
         {
             newFileManager.storePatternUndoRevision();
             matrixSetStepOff(step, stepIdx);
@@ -5558,12 +5583,146 @@ void cPatternEditor::matrixPadEvent(uint8_t pad, uint8_t state)
 
         if (matrixHeldMask == 0)
             matrixHeldEdited = false;
+        if (matrixLayer != kMatrixLayerTrig)
+            matrixShowTitleBar();
         matrixLightUp();
     }
 }
 
+// Layer pad: select a layer; tapping the active layer goes back to Trig (P-09).
+// Ignored while a step pad is held, and for layers not coded yet.
+void cPatternEditor::matrixLayerPad(uint8_t row, uint8_t col)
+{
+    uint8_t layer = row * 4 + (col - kMatrixStepCols);
+    if (layer >= kMatrixLayersAvailable || matrixHeldMask != 0)
+        return;
+    matrixLayer = (layer == matrixLayer) ? kMatrixLayerTrig : layer;
+    matrixLastTouched = -1;
+    matrixShowTitleBar();
+    matrixLightUp();
+}
+
+// D-22: left = "<pattern> | MATRIX pX [Follow]", right = "Layer : <name> [value of the held step]"
+void cPatternEditor::matrixShowTitleBar()
+{
+    if (mtConfig.general.patternInfo != 0)
+        return;
+
+    snprintf(matrixTitleLeft,
+             sizeof(matrixTitleLeft),
+             "%s | MATRIX p%u%s",
+             cTitlePattern, // native pattern title, refreshed by showTitleBarPattern()
+             matrixPage + 1,
+             matrixFollow ? " Follow" : "");
+    titleBar->setTitle(matrixTitleLeft);
+
+    char value[16] = "";
+    if (matrixLayer == kMatrixLayerVelocity && matrixHeldMask != 0 && matrixLastTouched >= 0 &&
+        matrixLastTouched <= Sequencer::MAXSTEP)
+    {
+        auto* st = &sequencer.getPatternToUI()
+                      ->track[trackerPattern.actualTrack]
+                      .step[matrixLastTouched];
+        if (st->note >= 0)
+        {
+            if (st->volume == Sequencer::STEP_VELO_OFF)
+                snprintf(value, sizeof(value), " : OFF");
+            else if (st->volume >= 0)
+                snprintf(value, sizeof(value), " : %d", st->volume);
+            else
+                snprintf(value, sizeof(value), " : %d (def)", sequencer.getInstrumentVolume(st->instrument));
+        }
+    }
+    snprintf(rightTitleBarLabel,
+             sizeof(rightTitleBarLabel),
+             "Layer : %s%s",
+             kMatrixLayerNames[matrixLayer],
+             value);
+    titleBar->showRightLabel(true);
+    titleBar->setRightLabel(rightTitleBarLabel);
+}
+
+// Velocity layer: held trigs + encoder = relative change of step.volume (D-09).
+// absent (-1) starts from the instrument volume; 0 and a negative move = OFF (-2);
+// OFF and a positive move = value - 1 (same rules as the native setter, applied to all held trigs).
+// Steps without a note are ignored. One Undo revision per hold gesture, only if something changes.
+void cPatternEditor::matrixVelocityEncoder(int16_t value)
+{
+    uint8_t track = trackerPattern.actualTrack;
+    Sequencer::strPattern::strTrack* tr = &sequencer.getPatternToUI()->track[track];
+
+    uint16_t idx[kMatrixStepsPerPage];
+    int8_t newVol[kMatrixStepsPerPage];
+    uint8_t n = 0;
+
+    for (uint8_t pad = 0; pad < kMatrixRows * kMatrixCols; pad++)
+    {
+        if (!(matrixHeldMask & (1ULL << pad)))
+            continue;
+        uint8_t row = pad / kMatrixCols;
+        uint8_t col = pad % kMatrixCols;
+        if (col >= kMatrixStepCols)
+            continue;
+        uint16_t stepIdx = matrixPage * kMatrixStepsPerPage + row * kMatrixStepCols + col;
+        if (stepIdx > tr->length || stepIdx > Sequencer::MAXSTEP)
+            continue;
+        auto* step = &tr->step[stepIdx];
+        if (step->note < 0)
+            continue;
+
+        int16_t v = step->volume;
+        if (v >= 0)
+        {
+            if (v == 0 && value < 0)
+                v = Sequencer::STEP_VELO_OFF;
+            else
+                v = clamp<int>(v + value, 0, 100);
+        }
+        else if (v == Sequencer::STEP_VELO_OFF)
+        {
+            if (value <= 0)
+                continue;
+            v = clamp<int>(value - 1, 0, 100);
+        }
+        else
+        {
+            v = clamp<int>(sequencer.getInstrumentVolume(step->instrument) + value, 0, 100);
+        }
+
+        if (v == step->volume)
+            continue;
+        idx[n] = stepIdx;
+        newVol[n] = (int8_t)v;
+        n++;
+    }
+
+    if (n == 0)
+        return;
+
+    if (!matrixHeldEdited)
+        newFileManager.storePatternUndoRevision(); // one undo step per hold gesture
+    matrixHeldEdited = true;
+
+    for (uint8_t i = 0; i < n; i++)
+        tr->step[idx[i]].volume = newVol[i];
+
+    newFileManager.setActualPatternStructChanged();
+    matrixLastTouched = idx[n - 1];
+    trackerPattern.actualStep = idx[n - 1];
+    refreshPattern();
+    matrixPreview(track, idx[n - 1]);
+    matrixShowTitleBar();
+    matrixLightUp();
+}
+
 void cPatternEditor::matrixEncoder(int16_t value)
 {
+    if (matrixLayer == kMatrixLayerVelocity)
+    {
+        matrixVelocityEncoder(value);
+        return;
+    }
+
     uint8_t track = trackerPattern.actualTrack;
     Sequencer::strPattern* pat = sequencer.getPatternToUI();
     Sequencer::strPattern::strTrack* tr = &pat->track[track];
@@ -5628,7 +5787,12 @@ void cPatternEditor::matrixLightUp()
     // Follow: the page jumps to the playhead (held pads freeze the page)
     if (matrixFollow && playStep >= 0 && matrixHeldMask == 0)
     {
-        matrixPage = (playStep / kMatrixStepsPerPage) % kMatrixPages;
+        uint8_t newPage = (playStep / kMatrixStepsPerPage) % kMatrixPages;
+        if (newPage != matrixPage)
+        {
+            matrixPage = newPage;
+            matrixShowTitleBar();
+        }
     }
 
     for (uint8_t row = 0; row < kMatrixRows; row++)
@@ -5655,7 +5819,21 @@ void cPatternEditor::matrixLightUp()
 
             if (isTrig)
             {
-                padsBacklight.setBackLayer(1, mtConfig.values.padsLightFront, pad); // trig
+                uint8_t level = mtConfig.values.padsLightFront; // trig
+                if (matrixLayer == kMatrixLayerVelocity)
+                {
+                    // brightness follows the velocity: absent = instrument volume, OFF = very dim
+                    int16_t vol = tr->step[stepIdx].volume;
+                    if (vol == Sequencer::STEP_VELO_OFF)
+                        level = 2;
+                    else
+                    {
+                        if (vol < 0)
+                            vol = sequencer.getInstrumentVolume(tr->step[stepIdx].instrument);
+                        level = 4 + (vol * (mtConfig.values.padsLightFront - 4)) / 100;
+                    }
+                }
+                padsBacklight.setBackLayer(1, level, pad);
             }
             else if (tr->step[stepIdx].hasAnyFx())
             {
@@ -5675,8 +5853,13 @@ void cPatternEditor::matrixLightUp()
             padsBacklight.setBackLayer(1, mtConfig.values.padsLightBackDim, pad);
     }
 
-    // Follow indicator: row 2, column 8 (temporary: this pad becomes a layer pad later)
-    if (matrixFollow)
-        padsBacklight.setBackLayer(1, mtConfig.values.padsLightFront,
-                                   2 * kMatrixCols + kMatrixStepCols);
+    // layer pads (rows 0-2, columns 8-11): available = dim, selected = strong.
+    // Follow is shown in the title bar (D-22), no longer on a pad.
+    for (uint8_t l = 0; l < kMatrixLayersAvailable; l++)
+    {
+        padsBacklight.setBackLayer(1,
+                                   (l == matrixLayer) ? mtConfig.values.padsLightFront
+                                                      : mtConfig.values.padsLightBackDim,
+                                   matrixLayerPadIndex(l));
+    }
 }

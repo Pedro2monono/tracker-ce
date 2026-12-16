@@ -1677,13 +1677,22 @@ void cPatternEditor::showTitleBarPattern()
         cTitlePattern[13] = 0;
     }
 
-    titleBar->setTitle(cTitlePattern);
+    if (matrixMode) // MATRIX PROTOTYPE (D-22): cTitlePattern is the base of the matrix title
+        matrixShowTitleBar();
+    else
+        titleBar->setTitle(cTitlePattern);
 }
 
 void cPatternEditor::showActualParamOnBar(bool forceShow)
 {
     if (mtConfig.general.patternInfo != 0)
     {
+        return;
+    }
+
+    if (matrixMode) // MATRIX PROTOTYPE (D-22)
+    {
+        matrixShowTitleBar();
         return;
     }
 
