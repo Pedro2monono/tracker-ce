@@ -5366,14 +5366,125 @@ static constexpr uint8_t kMatrixPages = 4;
 static constexpr uint8_t kMatrixLayerTrig = 0;
 static constexpr uint8_t kMatrixLayerVelocity = 1;
 static constexpr uint8_t kMatrixLayerMicro = 2;
-static constexpr uint8_t kMatrixLayersAvailable = 3; // layers coded so far (index = row * 4 + col - 8)
+static constexpr uint8_t kMatrixLayerChance = 3;
+static constexpr uint8_t kMatrixLayersAvailable = 4; // layers coded so far (index = row * 4 + col - 8)
 static const char* const kMatrixLayerNames[kMatrixLayersAvailable] = {"Trig", "Velocity",
-                                                                       "Microtiming"};
+                                                                       "Microtiming", "Chance"};
 
 // pad of a layer: rows 0-2, columns 8-11 of the 4x4 zone
 static inline uint8_t matrixLayerPadIndex(uint8_t layer)
 {
     return (layer / 4) * kMatrixCols + kMatrixStepCols + (layer % 4);
+}
+
+// ---- FX layers: slots are allocated per step (a step holds two FX types at most) ----
+// Display order: FX1 = fx[1], FX2 = fx[0]. FX1 comes first.
+
+// slot of the step that holds this type, -1 if none
+static int8_t matrixFindFxSlot(const Sequencer::strPattern::strTrack::strStep& step, uint8_t type)
+{
+    for (int8_t slot = 1; slot >= 0; slot--)
+    {
+        if (step.fx[slot].type == type)
+            return slot;
+    }
+    return -1;
+}
+
+// slot to write this type on a step: its own slot, else a free one (preferably the slot the type
+// already uses elsewhere on the track), else -1 = both slots hold other types
+static int8_t matrixAllocFxSlot(const Sequencer::strPattern::strTrack& tr,
+                                const Sequencer::strPattern::strTrack::strStep& step,
+                                uint8_t type)
+{
+    int8_t own = matrixFindFxSlot(step, type);
+    if (own >= 0)
+        return own;
+
+    bool free0 = step.fx[0].type == Sequencer::strFxConsts::FX_TYPE_NONE;
+    bool free1 = step.fx[1].type == Sequencer::strFxConsts::FX_TYPE_NONE;
+    if (free0 && free1)
+    {
+        for (uint16_t s = 0; s <= tr.length && s <= Sequencer::MAXSTEP; s++)
+        {
+            int8_t used = matrixFindFxSlot(tr.step[s], type);
+            if (used >= 0)
+                return used;
+        }
+        return 1;
+    }
+    return free1 ? 1 : (free0 ? 0 : -1);
+}
+
+// Chance: an absent FX plays always, so it reads as 100 %
+static int16_t matrixChanceValue(const Sequencer::strPattern::strTrack::strStep& step)
+{
+    int8_t slot = matrixFindFxSlot(step, Sequencer::strFxConsts::FX_TYPE_CHANCE);
+    return slot >= 0 ? step.fx[slot].value : (int16_t)Sequencer::strFxConsts::CHANCE_PROB_MAX;
+}
+
+// same scale and jumps as the native changeSelectionFxValue():
+// 0-100 %, Group with Last, Not Last, Play n / Skip m, Skip n / Play m
+static int16_t matrixChanceMove(int16_t cur, int16_t value)
+{
+    using Fx = Sequencer::strFxConsts;
+    const int probMax = Fx::CHANCE_PROB_MAX;
+    const int groupLast = Fx::CHANCE_GROUP_WITH_LAST;
+    const int notLast = Fx::CHANCE_NOT_LAST;
+    const int cycleStart = Fx::CHANCE_PLAY_SKIP_START;
+    const int cycleSteps = Fx::CHANCE_CYCLE_STEPS;
+    const int maxValue = Fx::CHANCE_MAX;
+
+    if (value >= -1 && value <= 1)
+        return clamp<int>(cur + value, 0, maxValue);
+
+    if (value > 1)
+    {
+        if (cur < probMax)
+            return std::min<int>(cur + value, probMax);
+        if (cur == probMax)
+            return groupLast;
+        if (cur == groupLast)
+            return notLast;
+        if (cur == notLast)
+            return cycleStart;
+        return std::min<int>(cur + cycleSteps, maxValue);
+    }
+
+    if (cur <= probMax)
+        return std::max<int>(cur + value, 0);
+    if (cur == groupLast)
+        return probMax;
+    if (cur == notLast)
+        return groupLast;
+    if (cur < cycleStart + cycleSteps)
+        return notLast;
+    return cur - cycleSteps;
+}
+
+static void matrixChanceLabel(char* out, size_t len, int16_t val)
+{
+    using Fx = Sequencer::strFxConsts;
+    const int cycleSteps = Fx::CHANCE_CYCLE_STEPS;
+    const int playSkip = Fx::CHANCE_PLAY_SKIP_START;
+    const int skipPlay = Fx::CHANCE_SKIP_PLAY_START;
+
+    if (val <= (int)Fx::CHANCE_PROB_MAX)
+        snprintf(out, len, " : %d%%", (int)val);
+    else if (val == (int)Fx::CHANCE_GROUP_WITH_LAST)
+        snprintf(out, len, " : Group w. Last");
+    else if (val == (int)Fx::CHANCE_NOT_LAST)
+        snprintf(out, len, " : Not Last");
+    else
+    {
+        bool play = val < skipPlay;
+        int idx = val - (play ? playSkip : skipPlay);
+        snprintf(out,
+                 len,
+                 play ? " : Play %d/Skip %d" : " : Skip %d/Play %d",
+                 1 + idx / cycleSteps,
+                 1 + idx % cycleSteps);
+    }
 }
 
 void cPatternEditor::matrixValidateStash()
@@ -5618,14 +5729,22 @@ void cPatternEditor::matrixShowTitleBar()
              matrixFollow ? " Follow" : "");
     titleBar->setTitle(matrixTitleLeft);
 
-    char value[16] = "";
+    char value[24] = "";
     if (matrixLayer != kMatrixLayerTrig && matrixHeldMask != 0 && matrixLastTouched >= 0 &&
         matrixLastTouched <= Sequencer::MAXSTEP)
     {
         auto* st = &sequencer.getPatternToUI()
                       ->track[trackerPattern.actualTrack]
                       .step[matrixLastTouched];
-        if (st->note >= 0 && matrixLayer == kMatrixLayerMicro)
+        if (st->note >= 0 && matrixLayer == kMatrixLayerChance)
+        {
+            const auto& tr = sequencer.getPatternToUI()->track[trackerPattern.actualTrack];
+            if (matrixAllocFxSlot(tr, *st, Sequencer::strFxConsts::FX_TYPE_CHANCE) < 0)
+                snprintf(value, sizeof(value), " : FX full");
+            else
+                matrixChanceLabel(value, sizeof(value), matrixChanceValue(*st));
+        }
+        else if (st->note >= 0 && matrixLayer == kMatrixLayerMicro)
         {
             if (st->micromove >= 0)
                 snprintf(value, sizeof(value), " : %d", st->micromove);
@@ -5683,9 +5802,13 @@ void cPatternEditor::matrixValueEncoder(int16_t value)
         int16_t cur;
         if (matrixLayer == kMatrixLayerMicro)
         {
-            // native rules: absent (-1) becomes max(value, 0); programmed = clamp(m + value, 0, 100)
+            // programmed = clamp(m + value, 0, 100); 0 and a negative move = absent (-1).
+            // 0 is not neutral: it delays by 1/48 step and the native code then loses Gate Length.
             cur = step->micromove;
-            v = (cur >= 0) ? clamp<int>(cur + value, 0, 100) : clamp<int>(value > 0 ? value : 0, 0, 100);
+            if (cur > 0)
+                v = clamp<int>(cur + value, 0, 100);
+            else
+                v = (value > 0) ? clamp<int>(value, 0, 100) : -1;
         }
         else
         {
@@ -5741,8 +5864,81 @@ void cPatternEditor::matrixValueEncoder(int16_t value)
     matrixLightUp();
 }
 
+// Chance layer: held trigs + encoder = relative change of the Chance FX of each step.
+// Absent = 100 %; coming back to 100 % removes the FX and frees its slot.
+// Steps without a note and steps whose two slots hold other types are skipped.
+// No preview: playing the step evaluates the chance, so it would be silent at random.
+void cPatternEditor::matrixChanceEncoder(int16_t value)
+{
+    static constexpr uint8_t kType = Sequencer::strFxConsts::FX_TYPE_CHANCE;
+    Sequencer::strPattern::strTrack* tr =
+      &sequencer.getPatternToUI()->track[trackerPattern.actualTrack];
+    int16_t lastStep = -1;
+
+    for (uint8_t pad = 0; pad < kMatrixRows * kMatrixCols; pad++)
+    {
+        if (!(matrixHeldMask & (1ULL << pad)))
+            continue;
+        uint8_t row = pad / kMatrixCols;
+        uint8_t col = pad % kMatrixCols;
+        if (col >= kMatrixStepCols)
+            continue;
+        uint16_t stepIdx = matrixPage * kMatrixStepsPerPage + row * kMatrixStepCols + col;
+        if (stepIdx > tr->length || stepIdx > Sequencer::MAXSTEP)
+            continue;
+        auto* step = &tr->step[stepIdx];
+        if (step->note < 0)
+            continue;
+
+        int8_t slot = matrixAllocFxSlot(*tr, *step, kType);
+        if (slot < 0)
+            continue;
+        int16_t cur = matrixChanceValue(*step);
+        int16_t next = matrixChanceMove(cur, value);
+        if (next == cur)
+            continue;
+
+        if (!matrixHeldEdited)
+            newFileManager.storePatternUndoRevision(); // one undo step per hold gesture
+        matrixHeldEdited = true;
+
+        if (next == (int16_t)Sequencer::strFxConsts::CHANCE_PROB_MAX)
+        {
+            for (uint8_t s = 0; s < 2; s++)
+            {
+                if (step->fx[s].type == kType)
+                {
+                    step->fx[s].type = Sequencer::strFxConsts::FX_TYPE_NONE;
+                    step->fx[s].value = 0;
+                }
+            }
+        }
+        else
+        {
+            step->fx[slot].type = kType;
+            step->fx[slot].value = (uint8_t)next;
+        }
+        lastStep = stepIdx;
+    }
+
+    if (lastStep < 0)
+        return;
+
+    newFileManager.setActualPatternStructChanged();
+    matrixLastTouched = lastStep;
+    trackerPattern.actualStep = lastStep;
+    refreshPattern();
+    matrixShowTitleBar();
+    matrixLightUp();
+}
+
 void cPatternEditor::matrixEncoder(int16_t value)
 {
+    if (matrixLayer == kMatrixLayerChance)
+    {
+        matrixChanceEncoder(value);
+        return;
+    }
     if (matrixLayer == kMatrixLayerVelocity || matrixLayer == kMatrixLayerMicro)
     {
         matrixValueEncoder(value);
@@ -5858,6 +6054,15 @@ void cPatternEditor::matrixLightUp()
                             vol = sequencer.getInstrumentVolume(tr->step[stepIdx].instrument);
                         level = 4 + (vol * (mtConfig.values.padsLightFront - 4)) / 100;
                     }
+                }
+                if (matrixLayer == kMatrixLayerChance)
+                {
+                    // brightness follows the probability (absent = 100 %); conditions = mid level
+                    int16_t c = matrixChanceValue(tr->step[stepIdx]);
+                    int range = mtConfig.values.padsLightFront - 2;
+                    if (c > (int16_t)Sequencer::strFxConsts::CHANCE_PROB_MAX)
+                        c = 50;
+                    level = 2 + (c * range) / 100;
                 }
                 if (matrixLayer == kMatrixLayerMicro)
                 {
