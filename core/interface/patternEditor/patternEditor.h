@@ -400,7 +400,7 @@ class cPatternEditor : public ModuleBase
     void matrixExit();
     void matrixPadEvent(uint8_t pad, uint8_t state);
     void matrixLightUp();
-    uint8_t matrixLayer = 0;           // 0 = Trig, 1 = Velocity, 2 = Microtiming, 3 = Chance, 4 = Roll, 5 = Gate (index = row * 4 + col - 8)
+    uint8_t matrixLayer = 0;           // 0..7 = Trig, Vel, Micro, Chance, Roll, Gate, Pan, Rev (index = row * 4 + col - 8)
     int16_t matrixLastTouched = -1;    // last step pad touched (value shown in the title bar)
     char matrixTitleLeft[56];
     void matrixShowTitleBar();
@@ -409,6 +409,9 @@ class cPatternEditor : public ModuleBase
     void matrixRollEncoder(int16_t value);
     void matrixRollToggleFlam(uint8_t track, uint16_t stepIdx);
     void matrixGateEncoder(int16_t value);
+    void matrixPanEncoder(int16_t value);
+    void matrixReverseEncoder(int16_t value);
+    void matrixReverseToggle(uint8_t track, uint16_t stepIdx);
     void matrixLayerPad(uint8_t row, uint8_t col);
     void matrixValidateStash();
 };

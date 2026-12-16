@@ -5369,10 +5369,12 @@ static constexpr uint8_t kMatrixLayerMicro = 2;
 static constexpr uint8_t kMatrixLayerChance = 3;
 static constexpr uint8_t kMatrixLayerRoll = 4;
 static constexpr uint8_t kMatrixLayerGate = 5;
-static constexpr uint8_t kMatrixLayersAvailable = 6; // layers coded so far (index = row * 4 + col - 8)
-static const char* const kMatrixLayerNames[kMatrixLayersAvailable] = {"Trig", "Velocity",
-                                                                       "Microtiming", "Chance",
-                                                                       "Roll", "Gate"};
+static constexpr uint8_t kMatrixLayerPan = 6;
+static constexpr uint8_t kMatrixLayerReverse = 7;
+static constexpr uint8_t kMatrixLayersAvailable = 8; // layers coded so far (index = row * 4 + col - 8)
+static const char* const kMatrixLayerNames[kMatrixLayersAvailable] = {
+  "Trig", "Velocity", "Microtiming", "Chance", "Roll", "Gate", "Panning", "Reverse"
+};
 
 // pad of a layer: rows 0-2, columns 8-11 of the 4x4 zone
 static inline uint8_t matrixLayerPadIndex(uint8_t layer)
@@ -5581,6 +5583,33 @@ static void matrixGateLabel(char* out, size_t len, int16_t val)
         snprintf(out, len, " : none");
     else
         snprintf(out, len, " : %d%%", (int)val);
+}
+
+// Panning: native 0..100 (displayed -50..+50). Absent = 50 (center); returning to 50 frees the slot.
+static constexpr int16_t kMatrixPanCenter = 50;
+
+static int16_t matrixPanValue(const Sequencer::strPattern::strTrack::strStep& step)
+{
+    int8_t slot = matrixFindFxSlot(step, Sequencer::strFxConsts::FX_TYPE_PANNING);
+    return (slot >= 0) ? clamp<int>(step.fx[slot].value, 0, 100) : kMatrixPanCenter;
+}
+
+static void matrixPanLabel(char* out, size_t len, int16_t val, bool hasFx)
+{
+    int16_t centered = val - kMatrixPanCenter;
+    if (!hasFx)
+        snprintf(out, len, " : 0 (none)");
+    else if (centered > 0)
+        snprintf(out, len, " : +%d", (int)centered);
+    else
+        snprintf(out, len, " : %d", (int)centered);
+}
+
+// Reverse: binary FX (FX_TYPE_REVERSE_PLAYBACK, 1 = <<<, absent = none).
+static bool matrixReverseActive(const Sequencer::strPattern::strTrack::strStep& step)
+{
+    int8_t slot = matrixFindFxSlot(step, Sequencer::strFxConsts::FX_TYPE_REVERSE_PLAYBACK);
+    return (slot >= 0 && step.fx[slot].value > 0);
 }
 
 void cPatternEditor::matrixValidateStash()
@@ -5794,6 +5823,12 @@ void cPatternEditor::matrixPadEvent(uint8_t pad, uint8_t state)
             newFileManager.setActualPatternStructChanged();
             refreshPattern();
         }
+        else if (matrixLayer == kMatrixLayerReverse && !matrixHeldEdited && inLength &&
+                 step->note >= 0)
+        {
+            matrixReverseToggle(track, stepIdx);
+            refreshPattern();
+        }
 
         if (matrixHeldMask == 0)
             matrixHeldEdited = false;
@@ -5837,7 +5872,26 @@ void cPatternEditor::matrixShowTitleBar()
         auto* st = &sequencer.getPatternToUI()
                       ->track[trackerPattern.actualTrack]
                       .step[matrixLastTouched];
-        if (st->note >= 0 && matrixLayer == kMatrixLayerGate)
+        if (st->note >= 0 && matrixLayer == kMatrixLayerReverse)
+        {
+            const auto& tr = sequencer.getPatternToUI()->track[trackerPattern.actualTrack];
+            if (matrixAllocFxSlot(tr, *st, Sequencer::strFxConsts::FX_TYPE_REVERSE_PLAYBACK) < 0)
+                snprintf(value, sizeof(value), " : FX full");
+            else
+                snprintf(value, sizeof(value), matrixReverseActive(*st) ? " : <<<" : " : none");
+        }
+        else if (st->note >= 0 && matrixLayer == kMatrixLayerPan)
+        {
+            const auto& tr = sequencer.getPatternToUI()->track[trackerPattern.actualTrack];
+            if (matrixAllocFxSlot(tr, *st, Sequencer::strFxConsts::FX_TYPE_PANNING) < 0)
+                snprintf(value, sizeof(value), " : FX full");
+            else
+            {
+                bool hasFx = matrixFindFxSlot(*st, Sequencer::strFxConsts::FX_TYPE_PANNING) >= 0;
+                matrixPanLabel(value, sizeof(value), matrixPanValue(*st), hasFx);
+            }
+        }
+        else if (st->note >= 0 && matrixLayer == kMatrixLayerGate)
         {
             const auto& tr = sequencer.getPatternToUI()->track[trackerPattern.actualTrack];
             if (matrixAllocFxSlot(tr, *st, Sequencer::strFxConsts::FX_TYPE_GATE_LENGTH) < 0)
@@ -6215,8 +6269,185 @@ void cPatternEditor::matrixGateEncoder(int16_t value)
     matrixLightUp();
 }
 
+// Panning layer: held trigs + encoder = relative change of FX_TYPE_PANNING (0..100, center = 50).
+// Returning to 50 (0) removes the FX and frees its slot.
+void cPatternEditor::matrixPanEncoder(int16_t value)
+{
+    static constexpr uint8_t kType = Sequencer::strFxConsts::FX_TYPE_PANNING;
+    uint8_t track = trackerPattern.actualTrack;
+    Sequencer::strPattern::strTrack* tr = &sequencer.getPatternToUI()->track[track];
+    int16_t lastStep = -1;
+
+    for (uint8_t pad = 0; pad < kMatrixRows * kMatrixCols; pad++)
+    {
+        if (!(matrixHeldMask & (1ULL << pad)))
+            continue;
+        uint8_t row = pad / kMatrixCols;
+        uint8_t col = pad % kMatrixCols;
+        if (col >= kMatrixStepCols)
+            continue;
+        uint16_t stepIdx = matrixPage * kMatrixStepsPerPage + row * kMatrixStepCols + col;
+        if (stepIdx > tr->length || stepIdx > Sequencer::MAXSTEP)
+            continue;
+        auto* step = &tr->step[stepIdx];
+        if (step->note < 0)
+            continue;
+
+        int8_t slot = matrixAllocFxSlot(*tr, *step, kType);
+        if (slot < 0)
+            continue;
+        int16_t cur = matrixPanValue(*step);
+        int16_t next = clamp<int>(cur + value, 0, 100);
+        if (next == cur)
+            continue;
+
+        if (!matrixHeldEdited)
+            newFileManager.storePatternUndoRevision();
+        matrixHeldEdited = true;
+
+        if (next == kMatrixPanCenter)
+        {
+            for (uint8_t s = 0; s < 2; s++)
+            {
+                if (step->fx[s].type == kType)
+                {
+                    step->fx[s].type = Sequencer::strFxConsts::FX_TYPE_NONE;
+                    step->fx[s].value = 0;
+                }
+            }
+        }
+        else
+        {
+            step->fx[slot].type = kType;
+            step->fx[slot].value = (uint8_t)next;
+        }
+        lastStep = stepIdx;
+    }
+
+    if (lastStep < 0)
+        return;
+
+    newFileManager.setActualPatternStructChanged();
+    matrixLastTouched = lastStep;
+    trackerPattern.actualStep = lastStep;
+    refreshPattern();
+    matrixPreview(track, lastStep);
+    matrixShowTitleBar();
+    matrixLightUp();
+}
+
+// Reverse layer: tap on a trig toggles <<< (1) / none (frees slot).
+void cPatternEditor::matrixReverseToggle(uint8_t track, uint16_t stepIdx)
+{
+    static constexpr uint8_t kType = Sequencer::strFxConsts::FX_TYPE_REVERSE_PLAYBACK;
+    Sequencer::strPattern::strTrack* tr = &sequencer.getPatternToUI()->track[track];
+    auto* step = &tr->step[stepIdx];
+
+    int8_t slot = matrixAllocFxSlot(*tr, *step, kType);
+    if (slot < 0)
+        return;
+
+    newFileManager.storePatternUndoRevision();
+    if (matrixReverseActive(*step))
+    {
+        for (uint8_t s = 0; s < 2; s++)
+        {
+            if (step->fx[s].type == kType)
+            {
+                step->fx[s].type = Sequencer::strFxConsts::FX_TYPE_NONE;
+                step->fx[s].value = 0;
+            }
+        }
+    }
+    else
+    {
+        step->fx[slot].type = kType;
+        step->fx[slot].value = 1;
+    }
+    newFileManager.setActualPatternStructChanged();
+    matrixPreview(track, stepIdx);
+}
+
+// Reverse layer: held trigs + encoder (>0 = <<<, <0 = none) for multi-step editing.
+void cPatternEditor::matrixReverseEncoder(int16_t value)
+{
+    if (value == 0)
+        return;
+    static constexpr uint8_t kType = Sequencer::strFxConsts::FX_TYPE_REVERSE_PLAYBACK;
+    bool enable = value > 0;
+    uint8_t track = trackerPattern.actualTrack;
+    Sequencer::strPattern::strTrack* tr = &sequencer.getPatternToUI()->track[track];
+    int16_t lastStep = -1;
+
+    for (uint8_t pad = 0; pad < kMatrixRows * kMatrixCols; pad++)
+    {
+        if (!(matrixHeldMask & (1ULL << pad)))
+            continue;
+        uint8_t row = pad / kMatrixCols;
+        uint8_t col = pad % kMatrixCols;
+        if (col >= kMatrixStepCols)
+            continue;
+        uint16_t stepIdx = matrixPage * kMatrixStepsPerPage + row * kMatrixStepCols + col;
+        if (stepIdx > tr->length || stepIdx > Sequencer::MAXSTEP)
+            continue;
+        auto* step = &tr->step[stepIdx];
+        if (step->note < 0)
+            continue;
+
+        int8_t slot = matrixAllocFxSlot(*tr, *step, kType);
+        if (slot < 0)
+            continue;
+        bool cur = matrixReverseActive(*step);
+        if (cur == enable)
+            continue;
+
+        if (!matrixHeldEdited)
+            newFileManager.storePatternUndoRevision();
+        matrixHeldEdited = true;
+
+        if (!enable)
+        {
+            for (uint8_t s = 0; s < 2; s++)
+            {
+                if (step->fx[s].type == kType)
+                {
+                    step->fx[s].type = Sequencer::strFxConsts::FX_TYPE_NONE;
+                    step->fx[s].value = 0;
+                }
+            }
+        }
+        else
+        {
+            step->fx[slot].type = kType;
+            step->fx[slot].value = 1;
+        }
+        lastStep = stepIdx;
+    }
+
+    if (lastStep < 0)
+        return;
+
+    newFileManager.setActualPatternStructChanged();
+    matrixLastTouched = lastStep;
+    trackerPattern.actualStep = lastStep;
+    refreshPattern();
+    matrixPreview(track, lastStep);
+    matrixShowTitleBar();
+    matrixLightUp();
+}
+
 void cPatternEditor::matrixEncoder(int16_t value)
 {
+    if (matrixLayer == kMatrixLayerReverse)
+    {
+        matrixReverseEncoder(value);
+        return;
+    }
+    if (matrixLayer == kMatrixLayerPan)
+    {
+        matrixPanEncoder(value);
+        return;
+    }
     if (matrixLayer == kMatrixLayerGate)
     {
         matrixGateEncoder(value);
@@ -6382,6 +6613,17 @@ void cPatternEditor::matrixLightUp()
                     int16_t g = matrixGateValue(tr->step[stepIdx]);
                     int range = std::max<int>(0, (int)mtConfig.values.padsLightFront - 2);
                     level = 2 + (g * range) / kMatrixGateAbsent;
+                }
+                if (matrixLayer == kMatrixLayerPan)
+                {
+                    // brightness follows pan distance from center: 0 = dim (4), +-50 = full front
+                    int16_t dist = std::abs(matrixPanValue(tr->step[stepIdx]) - kMatrixPanCenter);
+                    int range = std::max<int>(0, (int)mtConfig.values.padsLightFront - 4);
+                    level = 4 + (dist * range) / kMatrixPanCenter;
+                }
+                if (matrixLayer == kMatrixLayerReverse)
+                {
+                    level = matrixReverseActive(tr->step[stepIdx]) ? mtConfig.values.padsLightFront : 4;
                 }
                 padsBacklight.setBackLayer(1, level, pad);
             }
