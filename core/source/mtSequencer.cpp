@@ -546,9 +546,6 @@ AUDIO_CORE_RAM void Sequencer::play_microStep(int row)
                         }
                     }
                     break;
-                case fx.FX_TYPE_GATE_LENGTH:
-                    gateLength = mapClamped<int>(_fx.value, 0, 100, 0, 47);
-                    break;
                 case fx.FX_TYPE_OFF:
                     killFxOnSlot(row, fxIndex);
                     atLeastOneFx = 1;
@@ -859,6 +856,10 @@ AUDIO_CORE_RAM void Sequencer::play_microStep(int row)
 
             switch (_fx.type)
             {
+                case fx.FX_TYPE_GATE_LENGTH:
+                    // A-05: evaluate when the step actually fires so delayed steps (micromove) keep Gate Length
+                    gateLength = mapClamped<int>(_fx.value, 0, 100, 0, 47);
+                    break;
                 case fx.FX_TYPE_ROLL:
                     killFxOnSlot(row, fxIndex);
 
