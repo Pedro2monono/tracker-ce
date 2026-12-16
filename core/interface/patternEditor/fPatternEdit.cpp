@@ -5368,10 +5368,11 @@ static constexpr uint8_t kMatrixLayerVelocity = 1;
 static constexpr uint8_t kMatrixLayerMicro = 2;
 static constexpr uint8_t kMatrixLayerChance = 3;
 static constexpr uint8_t kMatrixLayerRoll = 4;
-static constexpr uint8_t kMatrixLayersAvailable = 5; // layers coded so far (index = row * 4 + col - 8)
+static constexpr uint8_t kMatrixLayerGate = 5;
+static constexpr uint8_t kMatrixLayersAvailable = 6; // layers coded so far (index = row * 4 + col - 8)
 static const char* const kMatrixLayerNames[kMatrixLayersAvailable] = {"Trig", "Velocity",
                                                                        "Microtiming", "Chance",
-                                                                       "Roll"};
+                                                                       "Roll", "Gate"};
 
 // pad of a layer: rows 0-2, columns 8-11 of the 4x4 zone
 static inline uint8_t matrixLayerPadIndex(uint8_t layer)
@@ -5558,6 +5559,28 @@ static void matrixRollLabel(char* out, size_t len, int16_t val)
         snprintf(out, len, " : %u", kPeriods[period]);
     else
         snprintf(out, len, " : %c%u", tc, kPeriods[period]);
+}
+
+// Gate Length: 0..100 % (0..47 microsteps), absent = 101 (free / infinite note length).
+static constexpr int16_t kMatrixGateAbsent = 101;
+
+static int16_t matrixGateValue(const Sequencer::strPattern::strTrack::strStep& step)
+{
+    int8_t slot = matrixFindFxSlot(step, Sequencer::strFxConsts::FX_TYPE_GATE_LENGTH);
+    return (slot >= 0) ? clamp<int>(step.fx[slot].value, 0, 100) : kMatrixGateAbsent;
+}
+
+static int16_t matrixGateMove(int16_t cur, int16_t value)
+{
+    return clamp<int>(cur + value, 0, kMatrixGateAbsent);
+}
+
+static void matrixGateLabel(char* out, size_t len, int16_t val)
+{
+    if (val >= kMatrixGateAbsent)
+        snprintf(out, len, " : none");
+    else
+        snprintf(out, len, " : %d%%", (int)val);
 }
 
 void cPatternEditor::matrixValidateStash()
@@ -5814,7 +5837,15 @@ void cPatternEditor::matrixShowTitleBar()
         auto* st = &sequencer.getPatternToUI()
                       ->track[trackerPattern.actualTrack]
                       .step[matrixLastTouched];
-        if (st->note >= 0 && matrixLayer == kMatrixLayerRoll)
+        if (st->note >= 0 && matrixLayer == kMatrixLayerGate)
+        {
+            const auto& tr = sequencer.getPatternToUI()->track[trackerPattern.actualTrack];
+            if (matrixAllocFxSlot(tr, *st, Sequencer::strFxConsts::FX_TYPE_GATE_LENGTH) < 0)
+                snprintf(value, sizeof(value), " : FX full");
+            else
+                matrixGateLabel(value, sizeof(value), matrixGateValue(*st));
+        }
+        else if (st->note >= 0 && matrixLayer == kMatrixLayerRoll)
         {
             const auto& tr = sequencer.getPatternToUI()->track[trackerPattern.actualTrack];
             if (matrixAllocFxSlot(tr, *st, Sequencer::strFxConsts::FX_TYPE_ROLL) < 0)
@@ -6117,8 +6148,80 @@ void cPatternEditor::matrixRollEncoder(int16_t value)
     matrixLightUp();
 }
 
+// Gate layer: held trigs + encoder = relative change of FX_TYPE_GATE_LENGTH.
+// Scale: 0..100 % .. none (101). Turning past 100 % removes the FX and frees its slot.
+void cPatternEditor::matrixGateEncoder(int16_t value)
+{
+    static constexpr uint8_t kType = Sequencer::strFxConsts::FX_TYPE_GATE_LENGTH;
+    uint8_t track = trackerPattern.actualTrack;
+    Sequencer::strPattern::strTrack* tr = &sequencer.getPatternToUI()->track[track];
+    int16_t lastStep = -1;
+
+    for (uint8_t pad = 0; pad < kMatrixRows * kMatrixCols; pad++)
+    {
+        if (!(matrixHeldMask & (1ULL << pad)))
+            continue;
+        uint8_t row = pad / kMatrixCols;
+        uint8_t col = pad % kMatrixCols;
+        if (col >= kMatrixStepCols)
+            continue;
+        uint16_t stepIdx = matrixPage * kMatrixStepsPerPage + row * kMatrixStepCols + col;
+        if (stepIdx > tr->length || stepIdx > Sequencer::MAXSTEP)
+            continue;
+        auto* step = &tr->step[stepIdx];
+        if (step->note < 0)
+            continue;
+
+        int8_t slot = matrixAllocFxSlot(*tr, *step, kType);
+        if (slot < 0)
+            continue;
+        int16_t cur = matrixGateValue(*step);
+        int16_t next = matrixGateMove(cur, value);
+        if (next == cur)
+            continue;
+
+        if (!matrixHeldEdited)
+            newFileManager.storePatternUndoRevision();
+        matrixHeldEdited = true;
+
+        if (next >= kMatrixGateAbsent)
+        {
+            for (uint8_t s = 0; s < 2; s++)
+            {
+                if (step->fx[s].type == kType)
+                {
+                    step->fx[s].type = Sequencer::strFxConsts::FX_TYPE_NONE;
+                    step->fx[s].value = 0;
+                }
+            }
+        }
+        else
+        {
+            step->fx[slot].type = kType;
+            step->fx[slot].value = (uint8_t)next;
+        }
+        lastStep = stepIdx;
+    }
+
+    if (lastStep < 0)
+        return;
+
+    newFileManager.setActualPatternStructChanged();
+    matrixLastTouched = lastStep;
+    trackerPattern.actualStep = lastStep;
+    refreshPattern();
+    matrixPreview(track, lastStep);
+    matrixShowTitleBar();
+    matrixLightUp();
+}
+
 void cPatternEditor::matrixEncoder(int16_t value)
 {
+    if (matrixLayer == kMatrixLayerGate)
+    {
+        matrixGateEncoder(value);
+        return;
+    }
     if (matrixLayer == kMatrixLayerRoll)
     {
         matrixRollEncoder(value);
@@ -6272,6 +6375,13 @@ void cPatternEditor::matrixLightUp()
                         int range = std::max<int>(0, (int)mtConfig.values.padsLightFront - 6);
                         level = 6 + ((period - 1) * range) / (Sequencer::strFxConsts::ROLL_PERIOD_MAX - 1);
                     }
+                }
+                if (matrixLayer == kMatrixLayerGate)
+                {
+                    // brightness follows gate length: 0 % = dim (2), absent (101) = full front
+                    int16_t g = matrixGateValue(tr->step[stepIdx]);
+                    int range = std::max<int>(0, (int)mtConfig.values.padsLightFront - 2);
+                    level = 2 + (g * range) / kMatrixGateAbsent;
                 }
                 padsBacklight.setBackLayer(1, level, pad);
             }
