@@ -256,3 +256,13 @@ void setFunctionKey8()
 {
     checkFuncitonKey(7);
 }
+
+void resetMatrixLayers()
+{
+    for (uint8_t i = 0; i < strMtConfig::strCommonValues::kMatrixLayerSlots; i++)
+    {
+        mtConfig.common.matrixLayers[i] = i;
+    }
+    configEditor.saveConfigToEeprom();
+    configEditor.refreshConfigMenu();
+}

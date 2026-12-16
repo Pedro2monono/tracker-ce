@@ -41,5 +41,6 @@ void setFunctionKey8();
 void resetConfigShowPopup();
 void usbStorageEnter();
 void usbAudioChange();
+void resetMatrixLayers();
 
 #endif /* INTERFACE_CONFIGEDITOR_CONFIGMENUACTIONS_H_ */

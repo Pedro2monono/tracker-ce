@@ -5386,10 +5386,25 @@ static constexpr uint8_t kMatrixLayerLp = 8;
 static constexpr uint8_t kMatrixLayerDelay = 9;
 static constexpr uint8_t kMatrixLayerReverb = 10;
 static constexpr uint8_t kMatrixLayerCcA = 11;
-static constexpr uint8_t kMatrixLayersAvailable = 12; // all 12 layers (index = row * 4 + col - 8)
-static const char* const kMatrixLayerNames[kMatrixLayersAvailable] = {
+static constexpr uint8_t kMatrixLayerCcB = 12;
+static constexpr uint8_t kMatrixLayerCcC = 13;
+static constexpr uint8_t kMatrixLayerCcD = 14;
+static constexpr uint8_t kMatrixLayerCcE = 15;
+static constexpr uint8_t kMatrixLayerCcF = 16;
+static constexpr uint8_t kMatrixLayerHp = 17;
+static constexpr uint8_t kMatrixLayerBp = 18;
+static constexpr uint8_t kMatrixLayerOverdrive = 19;
+static constexpr uint8_t kMatrixLayerPosition = 20;
+static constexpr uint8_t kMatrixLayerSlice = 21;
+static constexpr uint8_t kMatrixLayerGlide = 22;
+static constexpr uint8_t kMatrixLayerNone = strMtConfig::strCommonValues::kMatrixLayerNone;
+static constexpr uint8_t kMatrixLayerSlots = strMtConfig::strCommonValues::kMatrixLayerSlots;
+static constexpr uint8_t kMatrixLayerOptionCount = strMtConfig::strCommonValues::kMatrixLayerOptionCount;
+static const char* const kMatrixLayerNames[kMatrixLayerOptionCount] = {
   "Trig", "Velocity", "Microtiming", "Chance", "Roll", "Gate",
-  "Panning", "Reverse", "LP Filter", "Delay", "Reverb", "CC A"
+  "Panning", "Reverse", "LP Filter", "Delay", "Reverb", "CC A",
+  "CC B", "CC C", "CC D", "CC E", "CC F", "HP Filter",
+  "BP Filter", "Overdrive", "Position", "Slice", "Glide", "None"
 };
 
 // pad of a layer: rows 0-2, columns 8-11 of the 4x4 zone
@@ -5639,6 +5654,17 @@ static bool matrixRangeFxSpec(uint8_t layer, uint8_t& fxType, int16_t& maxVal)
         case kMatrixLayerDelay: fxType = Fx::FX_TYPE_DELAY_SEND; maxVal = 100; return true;
         case kMatrixLayerReverb: fxType = Fx::FX_TYPE_REVERB_SEND; maxVal = 100; return true;
         case kMatrixLayerCcA: fxType = Fx::FX_TYPE_SEND_CC_A; maxVal = 127; return true;
+        case kMatrixLayerCcB: fxType = Fx::FX_TYPE_SEND_CC_B; maxVal = 127; return true;
+        case kMatrixLayerCcC: fxType = Fx::FX_TYPE_SEND_CC_C; maxVal = 127; return true;
+        case kMatrixLayerCcD: fxType = Fx::FX_TYPE_SEND_CC_D; maxVal = 127; return true;
+        case kMatrixLayerCcE: fxType = Fx::FX_TYPE_SEND_CC_E; maxVal = 127; return true;
+        case kMatrixLayerCcF: fxType = Fx::FX_TYPE_SEND_CC_F; maxVal = 127; return true;
+        case kMatrixLayerHp: fxType = Fx::FX_TYPE_FILTER_HIGHPASS; maxVal = 100; return true;
+        case kMatrixLayerBp: fxType = Fx::FX_TYPE_FILTER_BANDPASS; maxVal = 100; return true;
+        case kMatrixLayerOverdrive: fxType = Fx::FX_TYPE_OVERDRIVE; maxVal = 100; return true;
+        case kMatrixLayerPosition: fxType = Fx::FX_TYPE_POSITION; maxVal = 100; return true;
+        case kMatrixLayerSlice: fxType = Fx::FX_TYPE_SAMPLE_SLICE; maxVal = 47; return true;
+        case kMatrixLayerGlide: fxType = Fx::FX_TYPE_GLIDE; maxVal = 100; return true;
         default: return false;
     }
 }
@@ -5881,8 +5907,11 @@ void cPatternEditor::matrixPadEvent(uint8_t pad, uint8_t state)
 // Ignored while a step pad is held, and for layers not coded yet.
 void cPatternEditor::matrixLayerPad(uint8_t row, uint8_t col)
 {
-    uint8_t layer = row * 4 + (col - kMatrixStepCols);
-    if (layer >= kMatrixLayersAvailable || matrixHeldMask != 0)
+    uint8_t slot = row * 4 + (col - kMatrixStepCols);
+    if (slot >= kMatrixLayerSlots || matrixHeldMask != 0)
+        return;
+    uint8_t layer = mtConfig.common.matrixLayers[slot];
+    if (layer >= kMatrixLayerNone)
         return;
     matrixLayer = (layer == matrixLayer) ? kMatrixLayerTrig : layer;
     matrixLastTouched = -1;
@@ -5924,7 +5953,8 @@ void cPatternEditor::matrixShowTitleBar()
                 if (v < 0)
                     snprintf(value, sizeof(value), " : none");
                 else
-                    snprintf(value, sizeof(value), " : %d", (int)v);
+                    snprintf(value, sizeof(value), " : %d",
+                             (int)(matrixLayer == kMatrixLayerSlice ? v + 1 : v));
             }
         }
         else if (st->note >= 0 && matrixLayer == kMatrixLayerReverse)
@@ -6784,11 +6814,14 @@ void cPatternEditor::matrixLightUp()
 
     // layer pads (rows 0-2, columns 8-11): available = dim, selected = strong.
     // Follow is shown in the title bar (D-22), no longer on a pad.
-    for (uint8_t l = 0; l < kMatrixLayersAvailable; l++)
+    for (uint8_t slot = 0; slot < kMatrixLayerSlots; slot++)
     {
+        uint8_t layer = mtConfig.common.matrixLayers[slot];
+        if (layer >= kMatrixLayerNone)
+            continue;
         padsBacklight.setBackLayer(1,
-                                   (l == matrixLayer) ? mtConfig.values.padsLightFront
-                                                      : mtConfig.values.padsLightBackDim,
-                                   matrixLayerPadIndex(l));
+                                   (layer == matrixLayer) ? mtConfig.values.padsLightFront
+                                                          : mtConfig.values.padsLightBackDim,
+                                   matrixLayerPadIndex(slot));
     }
 }

@@ -384,4 +384,22 @@ const char setupFunctionKeysDesc[] = { "" };
 
 #endif
 
+const char* const matrixLayerTexts[strMtConfig::strCommonValues::kMatrixLayerOptionCount] = {
+    "Trig",        "Velocity",    "Microtiming", "Chance",
+    "Roll",        "Gate",        "Panning",     "Reverse",
+    "LP Filter",   "Delay",       "Reverb",      "CC A",
+    "CC B",        "CC C",        "CC D",        "CC E",
+    "CC F",        "HP Filter",   "BP Filter",   "Overdrive",
+    "Position",    "Slice",       "Glide",       "None",
+};
+
+const char matrixLayerDesc[] = {
+    "Assigns a layer to this pad of the 4x3 Matrix Sequencer function grid "
+    "(rows 1-3, columns 9-12)."
+};
+
+const char matrixResetDesc[] = {
+    "Resets all 12 Matrix Sequencer layer pads to their default layout."
+};
+
 #endif /* INTERFACE_CONFIGEDITOR_CONFIGMENUDEFS_H_ */

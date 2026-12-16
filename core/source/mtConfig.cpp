@@ -474,6 +474,12 @@ void checkConfig()
     if (mtConfig.common.usbAudioMode >= 4)
         mtConfig.common.usbAudioMode = 0;
 
+    for (uint8_t i = 0; i < strMtConfig::strCommonValues::kMatrixLayerSlots; i++)
+    {
+        if (mtConfig.common.matrixLayers[i] >= strMtConfig::strCommonValues::kMatrixLayerOptionCount)
+            mtConfig.common.matrixLayers[i] = i;
+    }
+
     // TODO dodac zapis spowrotem do configu jesli np przy sprawdzaniu wazne dane sie nie zgadzały
     // TODO
     // TODO
@@ -585,6 +591,10 @@ void resetConfig()
     // common ----------------------------------------
     mtConfig.common.equalSliceNumber = 8;
     mtConfig.common.usbAudioMode = 0;
+    for (uint8_t i = 0; i < strMtConfig::strCommonValues::kMatrixLayerSlots; i++)
+    {
+        mtConfig.common.matrixLayers[i] = i;
+    }
 }
 
 uint16_t sizes[10];

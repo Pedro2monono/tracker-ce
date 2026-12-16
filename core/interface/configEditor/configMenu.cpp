@@ -40,6 +40,7 @@ cMenuGroup menuFirmware(menuBase, "Firmware");
 cMenuGroup menuFunctionButtons(menuBase, "Fn buttons binding");
 #endif
 
+cMenuGroup menuMatrix(menuBase, "Matrix Sequencer");
 cMenuGroup menuCredits(menuBase, "Info");
 
 // elementy/////////
@@ -380,6 +381,37 @@ cMenuItem melFunctionButtons8(menuFunctionButtons,
                               &setupFunctionKeys8);
 
 #endif
+
+//==================================================================================================================================================================
+// Matrix Sequencer layer pad assignments (rows 1-3, columns 9-12)
+static constexpr uint8_t kMatrixOptCount = strMtConfig::strCommonValues::kMatrixLayerOptionCount;
+const strItemTypeListText setupMatrixLayer0{ &mtConfig.common.matrixLayers[0], kMatrixOptCount, matrixLayerTexts };
+const strItemTypeListText setupMatrixLayer1{ &mtConfig.common.matrixLayers[1], kMatrixOptCount, matrixLayerTexts };
+const strItemTypeListText setupMatrixLayer2{ &mtConfig.common.matrixLayers[2], kMatrixOptCount, matrixLayerTexts };
+const strItemTypeListText setupMatrixLayer3{ &mtConfig.common.matrixLayers[3], kMatrixOptCount, matrixLayerTexts };
+const strItemTypeListText setupMatrixLayer4{ &mtConfig.common.matrixLayers[4], kMatrixOptCount, matrixLayerTexts };
+const strItemTypeListText setupMatrixLayer5{ &mtConfig.common.matrixLayers[5], kMatrixOptCount, matrixLayerTexts };
+const strItemTypeListText setupMatrixLayer6{ &mtConfig.common.matrixLayers[6], kMatrixOptCount, matrixLayerTexts };
+const strItemTypeListText setupMatrixLayer7{ &mtConfig.common.matrixLayers[7], kMatrixOptCount, matrixLayerTexts };
+const strItemTypeListText setupMatrixLayer8{ &mtConfig.common.matrixLayers[8], kMatrixOptCount, matrixLayerTexts };
+const strItemTypeListText setupMatrixLayer9{ &mtConfig.common.matrixLayers[9], kMatrixOptCount, matrixLayerTexts };
+const strItemTypeListText setupMatrixLayer10{ &mtConfig.common.matrixLayers[10], kMatrixOptCount, matrixLayerTexts };
+const strItemTypeListText setupMatrixLayer11{ &mtConfig.common.matrixLayers[11], kMatrixOptCount, matrixLayerTexts };
+const strItemTypeActionButton setupMatrixReset{ resetMatrixLayers, nullptr };
+
+cMenuItem melMatrixLayer0(menuMatrix, "Row 1 Pad 1", matrixLayerDesc, menuTypeItemListText, &setupMatrixLayer0);
+cMenuItem melMatrixLayer1(menuMatrix, "Row 1 Pad 2", matrixLayerDesc, menuTypeItemListText, &setupMatrixLayer1);
+cMenuItem melMatrixLayer2(menuMatrix, "Row 1 Pad 3", matrixLayerDesc, menuTypeItemListText, &setupMatrixLayer2);
+cMenuItem melMatrixLayer3(menuMatrix, "Row 1 Pad 4", matrixLayerDesc, menuTypeItemListText, &setupMatrixLayer3);
+cMenuItem melMatrixLayer4(menuMatrix, "Row 2 Pad 1", matrixLayerDesc, menuTypeItemListText, &setupMatrixLayer4);
+cMenuItem melMatrixLayer5(menuMatrix, "Row 2 Pad 2", matrixLayerDesc, menuTypeItemListText, &setupMatrixLayer5);
+cMenuItem melMatrixLayer6(menuMatrix, "Row 2 Pad 3", matrixLayerDesc, menuTypeItemListText, &setupMatrixLayer6);
+cMenuItem melMatrixLayer7(menuMatrix, "Row 2 Pad 4", matrixLayerDesc, menuTypeItemListText, &setupMatrixLayer7);
+cMenuItem melMatrixLayer8(menuMatrix, "Row 3 Pad 1", matrixLayerDesc, menuTypeItemListText, &setupMatrixLayer8);
+cMenuItem melMatrixLayer9(menuMatrix, "Row 3 Pad 2", matrixLayerDesc, menuTypeItemListText, &setupMatrixLayer9);
+cMenuItem melMatrixLayer10(menuMatrix, "Row 3 Pad 3", matrixLayerDesc, menuTypeItemListText, &setupMatrixLayer10);
+cMenuItem melMatrixLayer11(menuMatrix, "Row 3 Pad 4", matrixLayerDesc, menuTypeItemListText, &setupMatrixLayer11);
+cMenuItem melMatrixReset(menuMatrix, "Reset defaults", matrixResetDesc, menuTypeItemActionButton, &setupMatrixReset);
 
 // clang-format on
 
