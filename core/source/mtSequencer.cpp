@@ -238,6 +238,9 @@ AUDIO_CORE_RAM void Sequencer::tick_uStep(void)
         if (timerTicks % 12 == 1)
         {
             inc_uStepGlobal();
+#ifdef FEATURE_SYNTH
+            engine.beginSynthStepFx();
+#endif
             for (int trackIdx = 0; trackIdx < kAllTracks; trackIdx++)
             {
                 play_microStep(trackIdx);
@@ -887,6 +890,12 @@ AUDIO_CORE_RAM void Sequencer::play_microStep(int row)
             playerRow.arp.reset();
         }
 
+#ifdef FEATURE_SYNTH
+        // Gate Length and Low-pass of the step, in percent, -1 = not on this step
+        int16_t synthGate = -1;
+        int16_t synthCutoff = -1;
+#endif
+
         // EFEKTY WŁAŚCIWE
         for (int8_t fxIndex = 1; fxIndex >= 0; fxIndex--)
         {
@@ -901,7 +910,15 @@ AUDIO_CORE_RAM void Sequencer::play_microStep(int row)
                 case fx.FX_TYPE_GATE_LENGTH:
                     // A-05: evaluate when the step actually fires so delayed steps (micromove) keep Gate Length
                     gateLength = mapClamped<int>(_fx.value, 0, 100, 0, 47);
+#ifdef FEATURE_SYNTH
+                    synthGate = clamp<int>(_fx.value, 0, 100);
+#endif
                     break;
+#ifdef FEATURE_SYNTH
+                case fx.FX_TYPE_FILTER_LOWPASS:
+                    synthCutoff = clamp<int>(_fx.value, 0, 100);
+                    break;
+#endif
                 case fx.FX_TYPE_ROLL:
                     killFxOnSlot(row, fxIndex);
 
@@ -1064,6 +1081,14 @@ AUDIO_CORE_RAM void Sequencer::play_microStep(int row)
                 stepToSend.note = clamp<int>(stepToSend.note + playerRow.tuneMidi.tune, 0, 127);
             }
 
+#ifdef FEATURE_SYNTH
+            if (isSynthInstrument(stepToSend.instrument))
+            {
+                // before the note on, so that the note starts with these values
+                engine.seqSynthStepFx(
+                  instrumentIdxToMidiChannel(stepToSend.instrument) - 1, synthGate, synthCutoff);
+            }
+#endif
             sendNoteOn(row, &stepToSend);
 
             playerRow.stepOpen = 1;

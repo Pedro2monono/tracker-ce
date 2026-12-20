@@ -129,6 +129,11 @@ class audioEngine
 
     bool isSynthFx(uint8_t fx_id);
     void seqSynthFx(uint8_t fx_id, uint8_t fx_val, uint8_t fx_n, uint8_t synthIdx);
+    // Gate Length (decays of the drum engine) and Low-pass (cutoff) of a synth step, in percent,
+    // -1 = FX absent, back to the patch. Both are common to the whole synth: among notes fired on
+    // the same tick by several tracks, a note with the FX wins over a note without it.
+    void beginSynthStepFx(); // once per tick, before the tracks are played
+    void seqSynthStepFx(uint8_t synthIdx, int16_t gatePercent, int16_t cutoffPercent);
     void refreshSynthInstrumentParams(SynthPartSettings& synthSettings, int synthIdx);
     float getSynthVoiceRMS(uint8_t channel, int synthIdx);
 #endif
@@ -243,6 +248,8 @@ class audioEngine
       isSynthParamDirty[kSynthParts]; // this solution is not optimized (bits alignment) - please
                                       // use something like bitset2d from Play if it grows
     std::optional<uint8_t> lastSynthFxId[kSynthParts][2];
+    bool synthStepGateSet[kSynthParts] = {};   // set by a note of the current tick
+    bool synthStepCutoffSet[kSynthParts] = {}; // set by a note of the current tick
 #endif
     ExportQueues exportQueues;
     AudioOutput output;

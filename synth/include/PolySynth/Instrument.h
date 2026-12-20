@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 
 #include "MidiEvent.h"
 #include "PImpl.h"
@@ -32,6 +33,16 @@ class Instrument : public PImpl<InstrumentImpl>
     [[nodiscard]] virtual int getVoiceCount() const = 0;
     virtual void setVoiceCount(int voiceCount) = 0;
     virtual void reset() = 0;
+
+    /**
+     * Temporary sequencer overrides, applied between the patch and the voices: the patch itself
+     * (and so what gets saved) is never modified. std::nullopt = back to the patch value.
+     * Reset by assignPatch().
+     */
+    /// main cutoff position, [0, 1] on the edit curve of the param
+    virtual void setSeqCutoff(std::optional<float> position) = 0;
+    /// all decays of the drum engine, scaled together: 1 = patch value, 0 = minimum
+    virtual void setSeqDecayScale(std::optional<float> scale) = 0;
 
     virtual ~Instrument() = default;
 };

@@ -55,6 +55,9 @@ class InstrumentImpl final
     void setVoiceCount(int voiceCount) override;
     void reset() override;
 
+    void setSeqCutoff(std::optional<float> position) override;
+    void setSeqDecayScale(std::optional<float> scale) override;
+
     void assignPatch(std::shared_ptr<Patch> patch) override;
     void connect(MidiSource& midiSource) override;
     void setMidiChannel(int channel) override;
@@ -120,6 +123,25 @@ class InstrumentImpl final
     bool voiceSleepEnabled = true;
 
     [[nodiscard]] bool shouldSleepWhenIdle() const { return supportsIdleSleep && voiceSleepEnabled; }
+
+    // Sequencer overrides (LP Filter and Gate Length steps), see Instrument.h
+    static constexpr int kMaxSeqTargets = 8;
+    struct SeqTarget
+    {
+        int paramId = -1;
+        bool isCutoff = false; // else a decay
+        // last value sent by the patch to each voice (macros included), used to go back to it
+        std::array<Patch::optional_paramvalue_t, kMaxInstrumentVoices> patchValues = {};
+    };
+    boost::container::static_vector<SeqTarget, kMaxSeqTargets> seqTargets;
+    std::optional<float> seqCutoff;
+    std::optional<float> seqDecayScale;
+
+    void findSeqTargets();
+    [[nodiscard]] Patch::optional_paramvalue_t applySeqOverride(
+      const SeqTarget& target,
+      Patch::optional_paramvalue_t patchValue) const;
+    void refreshSeqTargets(bool cutoff);
 
     InstrumentImpl(int instrumentId,
                    std::shared_ptr<InstrumentTypeRegistry> instrumentTypeRegistry_);

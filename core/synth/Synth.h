@@ -99,6 +99,10 @@ class Synth
 
     void triggerTestNote(int part, int note, bool noteOn);
 
+    // Temporary step values of the sequencer, the patch is not modified. nullopt = patch value
+    void setSeqCutoff(int part, std::optional<float> position); // 0..1, position of the knob
+    void setSeqDecayScale(int part, std::optional<float> scale); // 0..1, drum engine only
+
     void updateToSettings(const strMtValues& settings, bool resetAllVoices = false);
 
     void initSynthPartSettings(int part, SynthPartSettings& settings);

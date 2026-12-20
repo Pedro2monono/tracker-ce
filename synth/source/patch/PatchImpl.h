@@ -74,6 +74,10 @@ class PatchImpl final : public Patch
     static std::optional<InstrumentTypeId> deserializeInstrumentType(
       ProtobufHelpers::ReaderFunc reader);
 
+    /// [0, 1] position on the edit curve -> param value
+    [[nodiscard]] static paramvalue_t editMappedToParamValue(const Metadata::Param& paramMeta,
+                                                             float position);
+
   private:
     static constexpr auto kExpCurveBase = 10.0f;
     static constexpr auto kExpSteepCurveMult = 3.0f;

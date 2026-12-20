@@ -1914,6 +1914,9 @@ void Synth::triggerTestNote(int part, int note, bool noteOn)
     DISABLE_AUDIO_INTERRUPTS();
     if (noteOn)
     {
+        // the sound editor plays the patch as it is, not with the values of the last step
+        parts[part].instrument->setSeqCutoff(std::nullopt);
+        parts[part].instrument->setSeqDecayScale(std::nullopt);
         midiAdapter->sendNoteOn(note, 100, part + 1);
     }
     else
@@ -1921,6 +1924,30 @@ void Synth::triggerTestNote(int part, int note, bool noteOn)
         midiAdapter->sendNoteOff(note, 100, part + 1);
     }
 
+    ENABLE_AUDIO_INTERRUPTS();
+}
+
+void Synth::setSeqCutoff(int part, std::optional<float> position)
+{
+    assert(part >= 0 && part < kSynthParts);
+    if (parts[part].instrument == nullptr)
+    {
+        return;
+    }
+    DISABLE_AUDIO_INTERRUPTS();
+    parts[part].instrument->setSeqCutoff(position);
+    ENABLE_AUDIO_INTERRUPTS();
+}
+
+void Synth::setSeqDecayScale(int part, std::optional<float> scale)
+{
+    assert(part >= 0 && part < kSynthParts);
+    if (parts[part].instrument == nullptr)
+    {
+        return;
+    }
+    DISABLE_AUDIO_INTERRUPTS();
+    parts[part].instrument->setSeqDecayScale(scale);
     ENABLE_AUDIO_INTERRUPTS();
 }
 

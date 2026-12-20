@@ -5,6 +5,7 @@
 #include "PolySynth/sdk/SynthVoiceSDK.h"
 #endif
 #include "SynthVoice.h"
+#include "TrackerImpl.h"
 #include "ampLogarythmicValues.h"
 #include "cr_section_macros.h"
 #include "metronomeBeep.h"
@@ -764,6 +765,8 @@ AUDIO_CORE_RAM void audioEngine::endAllFx(bool synthOnly)
             endSynthFx(fxIdAndSynthParam.first, 0, synthIdx);
             endSynthFx(fxIdAndSynthParam.first, 1, synthIdx);
         }
+        beginSynthStepFx();
+        seqSynthStepFx(synthIdx, -1, -1);
     }
 #endif
 }
@@ -1111,6 +1114,41 @@ AUDIO_CORE_RAM void audioEngine::endSynthFx(uint8_t fx_id, uint8_t fx_n, uint8_t
     }
 
     cleanSynthParam(fxIdToSynthParam[fx_id], synthIdx, fxNumberToSynthValuesSource[fx_n]);
+}
+
+AUDIO_CORE_RAM void audioEngine::beginSynthStepFx()
+{
+    for (int synthIdx = 0; synthIdx < kSynthParts; synthIdx++)
+    {
+        synthStepGateSet[synthIdx] = false;
+        synthStepCutoffSet[synthIdx] = false;
+    }
+}
+
+void audioEngine::seqSynthStepFx(uint8_t synthIdx, int16_t gatePercent, int16_t cutoffPercent)
+{
+    assert(synthIdx < kSynthParts);
+    auto& synth = TrackerImpl::getInstance()->getSynth();
+
+    if (gatePercent >= 0)
+    {
+        synthStepGateSet[synthIdx] = true;
+        synth.setSeqDecayScale(synthIdx, gatePercent / 100.0f);
+    }
+    else if (!synthStepGateSet[synthIdx])
+    {
+        synth.setSeqDecayScale(synthIdx, std::nullopt);
+    }
+
+    if (cutoffPercent >= 0)
+    {
+        synthStepCutoffSet[synthIdx] = true;
+        synth.setSeqCutoff(synthIdx, cutoffPercent / 100.0f);
+    }
+    else if (!synthStepCutoffSet[synthIdx])
+    {
+        synth.setSeqCutoff(synthIdx, std::nullopt);
+    }
 }
 
 void audioEngine::refreshSynthInstrumentParams(SynthPartSettings& synthSettings, int synthIdx)

@@ -4,12 +4,14 @@
 #include "PolyUtil/misc.h"
 
 #include "grid/MidiUtils.h"
+#include "patch/PatchImpl.h"
 
 #include <algorithm>
 #include <boost/range/algorithm_ext.hpp>
 #include <cassert>
 #include <cmath>
 #include <ranges>
+#include <string_view>
 #include <type_traits>
 
 namespace polysynth
@@ -180,6 +182,8 @@ void InstrumentImpl::assignPatch(std::shared_ptr<Patch> patch)
     patch->subscribeParamUpdates(shared_from_this());
 
     patchAssigned = std::move(patch);
+
+    findSeqTargets(); // before any value reaches the voices
 
     const auto& meta = patchAssigned->getMetadata();
     supportsIdleSleep = meta.supportsIdleSleep;
@@ -377,6 +381,121 @@ void InstrumentImpl::onMidiEvent(const MidiEvent& event, MidiSource::Type source
     }
 }
 
+void InstrumentImpl::findSeqTargets()
+{
+    seqCutoff.reset();
+    seqDecayScale.reset();
+    seqTargets.clear();
+
+    const auto& meta = patchAssigned->getMetadata();
+    const auto paramCount = static_cast<int>(std::ssize(meta.params));
+
+    // main low-pass cutoff: by name, else by its standard MIDI CC
+    static constexpr uint8_t kCutoffCC = 74;
+    int cutoffId = -1;
+    for (const std::string_view name : { "Cutoff", "Filter Cutoff", "LPF Cutoff" })
+    {
+        for (int id = 0; id < paramCount && cutoffId < 0; id++)
+        {
+            if (meta.params[id].displayName == name)
+            {
+                cutoffId = id;
+            }
+        }
+    }
+    for (int id = 0; id < paramCount && cutoffId < 0; id++)
+    {
+        if (meta.params[id].midiCC && *meta.params[id].midiCC == kCutoffCC)
+        {
+            cutoffId = id;
+        }
+    }
+    if (cutoffId >= 0)
+    {
+        seqTargets.push_back(SeqTarget{ .paramId = cutoffId, .isCutoff = true });
+    }
+
+    // The drum engine ignores note offs, so Gate Length shortens its decays. The other engines
+    // keep the note off only.
+    if (meta.instrumentTypeId != static_cast<int>(InstrumentTypeId::kDrumSynth))
+    {
+        return;
+    }
+    for (int id = 0; id < paramCount && seqTargets.size() < seqTargets.capacity(); id++)
+    {
+        // "Body Decay", "Open Decay"... but not "Decay Shape"
+        if (meta.params[id].displayName.ends_with(" Decay"))
+        {
+            seqTargets.push_back(SeqTarget{ .paramId = id, .isCutoff = false });
+        }
+    }
+}
+
+Patch::optional_paramvalue_t InstrumentImpl::applySeqOverride(
+  const SeqTarget& target,
+  Patch::optional_paramvalue_t patchValue) const
+{
+    if (!patchValue)
+    {
+        return patchValue;
+    }
+
+    const auto& param = patchAssigned->getMetadata().params[target.paramId];
+    if (target.isCutoff)
+    {
+        return seqCutoff ? PatchImpl::editMappedToParamValue(param, *seqCutoff) : *patchValue;
+    }
+
+    if (!seqDecayScale)
+    {
+        return patchValue;
+    }
+    const auto minValue = static_cast<Patch::paramvalue_t>(param.minValue);
+    return minValue + (*patchValue - minValue) * *seqDecayScale;
+}
+
+void InstrumentImpl::refreshSeqTargets(bool cutoff)
+{
+    for (const auto& target : seqTargets)
+    {
+        if (target.isCutoff != cutoff)
+        {
+            continue;
+        }
+        for (int voiceIdx = 0; voiceIdx < std::ssize(voices); voiceIdx++)
+        {
+            voices[voiceIdx].voice->onParamChange(
+              target.paramId, applySeqOverride(target, target.patchValues[voiceIdx]));
+        }
+    }
+}
+
+void InstrumentImpl::setSeqCutoff(std::optional<float> position)
+{
+    if (position)
+    {
+        position = std::clamp(*position, 0.0f, 1.0f);
+    }
+    if (position != seqCutoff)
+    {
+        seqCutoff = position;
+        refreshSeqTargets(true);
+    }
+}
+
+void InstrumentImpl::setSeqDecayScale(std::optional<float> scale)
+{
+    if (scale)
+    {
+        scale = std::clamp(*scale, 0.0f, 1.0f);
+    }
+    if (scale != seqDecayScale)
+    {
+        seqDecayScale = scale;
+        refreshSeqTargets(false);
+    }
+}
+
 void InstrumentImpl::onParamChange(int paramId,
                                    Patch::optional_paramvalue_t newValue,
                                    Patch::ParamChangeSource source,
@@ -388,16 +507,36 @@ void InstrumentImpl::onParamChange(int paramId,
         return;
     }
 
+    // value for the voices only: the CC sent below keeps following the patch
+    auto voiceValue = newValue;
+    for (auto& target : seqTargets)
+    {
+        if (target.paramId != paramId)
+        {
+            continue;
+        }
+        if (voiceId)
+        {
+            target.patchValues[*voiceId] = newValue;
+        }
+        else
+        {
+            target.patchValues.fill(newValue);
+        }
+        voiceValue = applySeqOverride(target, newValue);
+        break;
+    }
+
     if (voiceId)
     {
         assert(voiceId < std::ssize(voices));
-        voices[*voiceId].voice->onParamChange(paramId, newValue);
+        voices[*voiceId].voice->onParamChange(paramId, voiceValue);
     }
     else
     {
         for (auto& voice : voices)
         {
-            voice.voice->onParamChange(paramId, newValue);
+            voice.voice->onParamChange(paramId, voiceValue);
         };
     }
 
