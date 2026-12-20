@@ -2857,7 +2857,7 @@ uint8_t Sequencer::recVelocity()
            mtConfig.general.recOptions == recOptions_velocity;
 }
 
-int16_t Sequencer::tapNote(uint8_t track, int8_t note, uint8_t instrument)
+int16_t Sequencer::tapNote(uint8_t track, int8_t note, uint8_t instrument, bool willWrite)
 {
     if (track >= kAllTracks || !player.isPlay || player.preRecMetronomeActive ||
         (player.selectionMode && !player.selectionModeLooped))
@@ -2873,7 +2873,7 @@ int16_t Sequencer::tapNote(uint8_t track, int8_t note, uint8_t instrument)
     {
         destStep = player.loopSelection.firstStep;
     }
-    if (destStep != currentStep || stepNotFiredYet)
+    if (willWrite && (destStep != currentStep || stepNotFiredYet))
     {
         tapSkipTrack = track;
         tapSkipStep = destStep;

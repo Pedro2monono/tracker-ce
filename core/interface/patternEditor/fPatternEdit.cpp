@@ -62,6 +62,7 @@ static void functRhythmOrder();
 static void functRhythmUndo();
 static void functRhythmRedo();
 static void functRhythmTap(uint8_t button, uint8_t state);
+static void functMatrixTapDrum(uint8_t state);
 
 // step buttons
 static void functNote(uint8_t state);
@@ -263,6 +264,8 @@ void cPatternEditor::update()
 
     if (sequencer.isStop())
     {
+        rhythmTakeOpen = false; // the next take gets its own undo revision
+
         // MATRIX PROTOTYPE: remove the playhead LED once the transport stops
         if ((matrixMode && matrixLastPlayheadPad >= 0) ||
             (melodicMode != 0 && gamepadLastPlayStep >= 0))
@@ -4255,6 +4258,7 @@ static void functRedo(uint8_t state)
 
 static void functUndoRedo(uint8_t state, bool undo)
 {
+    PTE->rhythmTakeOpen = false;
     if (state == buttonPress)
     {
         PTE->selectedPlace = undo ? 5 : 6;
@@ -4406,6 +4410,12 @@ void cPatternEditor::lightUpPadBoard()
     }
 
     //--------------------------------------------
+
+    if (padModeListOpen)
+    {
+        padModeListLightUp();
+        return;
+    }
 
     if (matrixMode && mtPopups.getStepPopupState() == stepPopupNone && fillState == 0)
     {
@@ -4820,7 +4830,10 @@ static void functPads(uint8_t pad, uint8_t state, int16_t velo)
     }
 
     if (PTE->padModeListOpen)
+    {
+        PTE->padModeListPad(pad, state);
         return;
+    }
 
     if (PTE->melodicMode != 0 && mtPopups.getStepPopupState() == stepPopupNone && PTE->fillState == 0)
     {
@@ -5436,6 +5449,17 @@ void cPatternEditor::refreshActualActionButtonPage()
         }
         default: break;
     }
+
+    if (matrixMode) // F5 = Tap Drum on every page
+    {
+        ip->setButtonObj(interfaceButton4, functMatrixTapDrum);
+        display.setControlText(label[4], "Tap Drum");
+        display.setControlText2(label[4], "");
+        display.setControlValue(label[4], 0);
+        display.setControlColors(label[4], display.getTheme().activeLabelsColors);
+        display.refreshControl(label[4]);
+        display.synchronizeRefresh();
+    }
 }
 
 void cPatternEditor::setPreviousUsedFx(uint8_t newValue)
@@ -5961,6 +5985,7 @@ void cPatternEditor::padModeListShow()
 
     refreshPattern(); // leaves the right side free
     showPadModeListControl();
+    lightUpPadBoard();
 }
 
 void cPatternEditor::padModeListHide()
@@ -5970,6 +5995,7 @@ void cPatternEditor::padModeListHide()
     padModeListOpen = false;
     hidePadModeListControl();
     refreshPattern();
+    lightUpPadBoard();
 }
 
 void cPatternEditor::padModeListMove(int16_t value)
@@ -5977,6 +6003,45 @@ void cPatternEditor::padModeListMove(int16_t value)
     padModeListPos = clamp<int>(padModeListPos + value, 0, kPadModeCount - 1);
     display.setControlValue(param1PopupListControl, padModeListPos);
     display.refreshControl(param1PopupListControl);
+    lightUpPadBoard();
+}
+
+// Shortcuts, one pad per mode, entered at once: top row of the 4x4 zone = the modes in the order
+// of the list, first pad of the second row = normal tracker. Returns -1 for another pad.
+static int padModeForPad(uint8_t pad)
+{
+    const uint8_t row = pad / 12;
+    const uint8_t col = pad % 12;
+    if (col < 8)
+        return -1;
+    const int mode = cPatternEditor::kPadModeMatrix + (col - 8);
+    if (row == 0 && mode < cPatternEditor::kPadModeCount)
+        return mode;
+    if (row == 1 && col == 8)
+        return cPatternEditor::kPadModeNormal;
+    return -1;
+}
+
+void cPatternEditor::padModeListPad(uint8_t pad, uint8_t state)
+{
+    const int mode = padModeForPad(pad);
+    if (state != buttonPress || mode < 0)
+        return;
+    padModeListPos = mode;
+    padModeListConfirm();
+}
+
+void cPatternEditor::padModeListLightUp()
+{
+    for (uint8_t pad = 0; pad < interfacePadsCount; pad++)
+    {
+        const int mode = padModeForPad(pad);
+        if (mode >= 0)
+            padsBacklight.setBackLayer(1,
+                                       mode == padModeListPos ? mtConfig.values.padsLightFront
+                                                              : mtConfig.values.padsLightBackDim,
+                                       pad);
+    }
 }
 
 void cPatternEditor::padModeListConfirm()
@@ -6055,8 +6120,64 @@ void cPatternEditor::matrixRefreshActionButtons()
         refreshActualActionButtonPage();
 }
 
+static void functMatrixTapDrum(uint8_t state)
+{
+    PTE->matrixTapDrum(state);
+}
+
+// F5 in the Matrix: plays the default note of the track (P-08). It is written on the nearest step
+// only with Rec on and the pattern playing.
+void cPatternEditor::matrixTapDrum(uint8_t state)
+{
+    if (state != buttonPress)
+    {
+        if (state == buttonRelease)
+        {
+            display.setControlColors(label[4], display.getTheme().activeLabelsColors);
+            display.refreshControl(label[4]);
+        }
+        return;
+    }
+
+    matrixValidateStash();
+    const uint8_t track = trackerPattern.actualTrack;
+    const uint8_t instr = matrixDefaultInstr;
+    const int8_t note = matrixDefaultNote;
+    const bool write = editMode == 1 || sequencer.isRec();
+
+    // sound and position first, the screen afterwards
+    gamepadAuditionStop();
+    const int16_t stepIdx = sequencer.tapNote(track, note, instr, write);
+
+    display.setControlColors(label[4], display.getTheme().inactiveLabelsColors);
+    display.refreshControl(label[4]);
+
+    if (stepIdx < 0)
+    {
+        gamepadInstr = instr;
+        gamepadAudition(note); // stopped: only heard
+        return;
+    }
+
+    auto& tr = sequencer.getPatternToUI()->track[track];
+    if (!write || stepIdx > tr.length || stepIdx > Sequencer::MAXSTEP)
+        return;
+    auto& step = tr.step[stepIdx];
+    if (step.note >= 0)
+        return; // a take adds to the track
+
+    rhythmOpenTake();
+    step.note = note;
+    step.instrument = instr;
+    matrixStashNote[stepIdx] = Sequencer::STEP_NOTE_EMPTY;
+    newFileManager.setActualPatternStructChanged();
+    refreshPattern();
+    matrixLightUp();
+}
+
 void cPatternEditor::matrixExit()
 {
+    gamepadAuditionStop();
     matrixMode = false;
     matrixLastPlayheadPad = -1;
     padsBacklight.clearGlobalPads(1, 1, 0);
@@ -6138,6 +6259,8 @@ void cPatternEditor::matrixPadEvent(uint8_t pad, uint8_t state)
 
     if (state == buttonHold)
         return;
+
+    rhythmTakeOpen = false; // a pad edit has its own undo revision
 
     uint64_t bit = 1ULL << pad;
 
@@ -7026,6 +7149,9 @@ void cPatternEditor::matrixEncoder(int16_t value)
 
 void cPatternEditor::matrixLightUp()
 {
+    if (padModeListOpen)
+        return; // the pads show the mode list
+
     padsBacklight.clearGlobalPads(1, 1, 0);
 
     uint8_t track = trackerPattern.actualTrack;
@@ -7703,6 +7829,9 @@ void cPatternEditor::melodicArrow(uint8_t direction)
 
 void cPatternEditor::melodicLightUp()
 {
+    if (padModeListOpen)
+        return; // the pads show the mode list
+
     switch (melodicMode)
     {
         case kPadModeGamepad: gamepadLightUp(); break;

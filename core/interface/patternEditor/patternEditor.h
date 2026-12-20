@@ -422,6 +422,8 @@ class cPatternEditor : public ModuleBase
     void padModeListHide();
     void padModeListMove(int16_t value);
     void padModeListConfirm();
+    void padModeListPad(uint8_t pad, uint8_t state);
+    void padModeListLightUp();
     bool padModeArrow(uint8_t direction);
     void showPadModeListControl();
     void hidePadModeListControl();
@@ -547,6 +549,7 @@ class cPatternEditor : public ModuleBase
     char matrixTitleLeft[56];
     void matrixShowTitleBar();
     void matrixRefreshActionButtons();
+    void matrixTapDrum(uint8_t state); // F5
     void matrixValueEncoder(int16_t value);
     void matrixChanceEncoder(int16_t value);
     void matrixRollEncoder(int16_t value);

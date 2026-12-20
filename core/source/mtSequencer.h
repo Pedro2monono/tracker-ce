@@ -910,7 +910,8 @@ class Sequencer
     // Live tap on one track (Rhythm First mode): plays the note at once, as a fired step would,
     // and returns the quantized step to write, -1 if the pattern is not playing. A tap ahead of
     // its step silences the first pass of that step, so that the note does not sound twice.
-    int16_t tapNote(uint8_t track, int8_t note, uint8_t instrument);
+    // willWrite = false: the note is only heard, the pattern plays on unchanged.
+    int16_t tapNote(uint8_t track, int8_t note, uint8_t instrument, bool willWrite = true);
     void updateTrackLengths(strPattern* pattern);
 
     uint8_t noMoreRecOpen();
