@@ -14,8 +14,8 @@ int main(){
  tap(interfaceButtonDown);tap(interfaceButtonDown);tap(interfaceButtonDown); CK(PTE->padModeListPos==4); tap(interfaceButtonPattern); rel(interfaceButtonShift); ui(); CK(PTE->getPadMode()==4); dump("shift tenu -> gamepad"); CK(L1[1]=="Pattern"&&L1[6]=="Undo");
  // list during playback stays open, LEDs kept
  sequencer.playPattern(); shiftPat(); for(int q=0;q<5;q++){ticks(48);ui();} CK(PTE->padModeListOpen); CK(led(PAD(2,9))==31&&led(PAD(1,1))==0); CK((PTE->trackerPattern.popupMode&2)!=0); tap(interfaceButtonPattern); CK(PTE->getPadMode()==4); ticks(48);ui(); CK(led(PAD(2,10))==10); sequencer.stop(); ui();
- // 64 steps, pages follow the cursor
- for(int q=0;q<16;q++)pat()->track[q].length=63; wipe(); jog(31); tap(interfaceButtonRight); CK(PTE->trackerPattern.actualStep==32); CK(led(PAD(1,1))==5); pt(PAD(1,2)); CK(PTE->trackerPattern.actualStep==33); pt(PAD(1,2)); CK(st(33).note>=0); sequencer.stop(); ui(); jog(-34); CK(PTE->trackerPattern.actualStep==63); CK(led(PAD(1,2))==31);
+ // 64 steps, the grid follows the cursor by 8 steps
+ for(int q=0;q<16;q++)pat()->track[q].length=63; wipe(); jog(7); CK(PTE->trackerPattern.actualStep==7); tap(interfaceButtonRight); CK(PTE->trackerPattern.actualStep==8); { int r=4-(PTE->gamepadNote-PTE->gamepadViewLow); CK(led(PAD(r,1))==5); pt(PAD(r,2)); CK(PTE->trackerPattern.actualStep==9); pt(PAD(r,2)); CK(st(9).note>=0); sequencer.stop(); ui(); jog(-1); CK(led(PAD(r,2))==31); jog(-1); CK(led(PAD(r,2))==0); } jog(-8); CK(PTE->trackerPattern.actualStep==63);
  // gamepad, playing: edits do not stop playback and are fired
  wipe(); sequencer.playPattern(); ticks(10); pt(PAD(2,10)); pt(PAD(1,9)); ui(); CK(sequencer.isPlay()); CK(st(0).note>=0&&st(0).fx[1].value==5); ev.clear(); ticks(48*64); CK(count("ON")==3); sequencer.stop(); ui();
  // gamepad with Rec on: audition must not write
@@ -24,7 +24,7 @@ int main(){
  wipe(); st(0).fx[0]={S::strFxConsts::FX_TYPE_ROLL,1}; st(0).fx[1]={S::strFxConsts::FX_TYPE_GATE_LENGTH,20}; pt(PAD(1,9)); dump("gp FX full"); CK(st(0).note==-1); pt(PAD(2,10)); CK(st(0).note>=0); pt(PAD(2,10)); CK(st(0).fx[0].type==S::strFxConsts::FX_TYPE_ROLL);
  wipe(); PTE->gamepadInstr=3; ui(); PTE->lightUpPadBoard(); CK(led(PAD(1,9))==0); pt(PAD(1,9)); dump("gp sample accord"); CK(cnt()==0); pt(PAD(2,10)); CK(st(0).instrument==3);
  // instrument popup inside the mode
- mtPopups.stepPopupState=stepPopupInstr; mtProject.values.lastUsedInstrument=SY+1; PTE->cancelPopups(); mtPopups.stepPopupState=stepPopupNone; jog(1); pt(PAD(2,10)); CK(st(1).instrument==SY+1);
+ mtPopups.stepPopupState=stepPopupInstr; mtProject.values.lastUsedInstrument=SY+1; PTE->cancelPopups(); mtPopups.stepPopupState=stepPopupNone; sequencer.stop(); jog(1); pt(PAD(2,10)); CK(st(1).instrument==SY+1);
  // MIDI track
  PTE->trackerPattern.actualTrack=9; wipe(); pt(PAD(2,10)); CK(st(0).note>=0&&st(0).instrument>=kSampleInstrumentsCount); CK(T.find("Track 10")!=std::string::npos); wipe(); PTE->trackerPattern.actualTrack=2;
  // alpha while playing, Rec on

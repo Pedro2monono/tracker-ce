@@ -7310,7 +7310,8 @@ void cPatternEditor::matrixLightUp()
 // ##############################################################################################
 // ###############################              GAMEPAD             #############################
 // ##############################################################################################
-// Columns 0-7 = the 32 steps around the cursor (no page pads, the view follows the cursor).
+// Columns 0-7 = grid: one column = one step, one row = one semitone, high notes at the top. It is
+// dark except for the notes and the cursor, and follows the cursor (8 steps, 4 semitones).
 // Columns 8-11 = directional cross, octaves and nine chords. A chord is the native MIDI Chord FX,
 // so it works on synth and MIDI instruments only.
 
@@ -7378,6 +7379,19 @@ static uint8_t gamepadStepChord(const Sequencer::strPattern::strTrack::strStep& 
     return (slot >= 0) ? step.fx[slot].value : 0;
 }
 
+// does this step play this pitch? A chord plays several, as sendMidiChordOn() sends them.
+static bool gamepadStepPlays(const Sequencer::strPattern::strTrack::strStep& step, int note)
+{
+    if (step.note < 0 || note < step.note)
+        return false;
+    if (note == step.note)
+        return true;
+    const uint8_t chord = gamepadInstrPlaysChords(step.instrument) ? gamepadStepChord(step) : 0;
+    const int interval = note - step.note;
+    return chord > 0 && chord <= MAX_CHORD && interval < CHORD_FOR_MAX &&
+           (chordDef[chord] & (1 << interval)) != 0;
+}
+
 void cPatternEditor::gamepadEnter()
 {
     cancelPopups();
@@ -7389,12 +7403,13 @@ void cPatternEditor::gamepadEnter()
     gamepadInstr = matrixDefaultInstr;
 
     melodicMode = kPadModeGamepad;
-    gamepadPitchGroup = false;
     gamepadHeldChordPad = -1;
     gamepadLastPlayStep = -1;
     gamepadMessage = kGamepadNoMessage;
 
     matrixRefreshActionButtons();
+    gamepadViewLow = clamp<int>(gamepadNote - 1, 0, Sequencer::STEP_NOTE_MAX - (kMatrixRows - 1));
+    gamepadSnapToNote();
     gamepadGoTo(trackerPattern.actualStep);
 }
 
@@ -7425,7 +7440,6 @@ void cPatternEditor::gamepadGoTo(int16_t stepIdx)
     trackerPattern.selectColumn = 0;
     isSelectingNow = 0;
 
-    gamepadPitchGroup = false;
     gamepadMessage = kGamepadNoMessage;
 
     focusOnActual();
@@ -7442,48 +7456,61 @@ void cPatternEditor::gamepadMove(int8_t delta)
     gamepadGoTo(next < 0 ? last : (next > last ? 0 : next)); // loops at both ends
 }
 
+// Puts the cursor on the note of its step, when the mode opens and after an undo
+void cPatternEditor::gamepadSnapToNote()
+{
+    const auto& tr = sequencer.getPatternToUI()->track[trackerPattern.actualTrack];
+    const int8_t note = tr.step[clamp<int>(trackerPattern.actualStep, 0, Sequencer::MAXSTEP)].note;
+    if (note >= 0)
+        gamepadNote = note;
+    gamepadScrollToCursor();
+}
+
+// smallest scroll that brings the pitch of the cursor into the four rows
+void cPatternEditor::gamepadScrollToCursor()
+{
+    int low = gamepadViewLow;
+    if (gamepadNote < low)
+        low = gamepadNote;
+    if (gamepadNote > low + kMatrixRows - 1)
+        low = gamepadNote - (kMatrixRows - 1);
+    gamepadViewLow = clamp<int>(low, 0, Sequencer::STEP_NOTE_MAX - (kMatrixRows - 1));
+}
+
+// true when the cell of the cursor (step and pitch) is lit: the note of the step, or a note of its
+// chord
+bool cPatternEditor::gamepadOnNote()
+{
+    const auto& tr = sequencer.getPatternToUI()->track[trackerPattern.actualTrack];
+    return gamepadStepPlays(tr.step[clamp<int>(trackerPattern.actualStep, 0, Sequencer::MAXSTEP)],
+                            gamepadNote);
+}
+
 // the pattern changed under the cursor (edit, undo, redo)
 void cPatternEditor::gamepadAfterEdit()
 {
     gamepadGoTo(trackerPattern.actualStep);
 }
 
-// On a note: changes its pitch. On an empty step: sets the next note to place.
+// Moves the cursor up or down in the grid. The notes stay where they are: to move one, place it
+// again at another height.
 void cPatternEditor::gamepadPitch(int8_t delta)
 {
-    const uint8_t track = trackerPattern.actualTrack;
-    const int16_t stepIdx = trackerPattern.actualStep;
-    auto& step = sequencer.getPatternToUI()->track[track].step[stepIdx];
-
-    const bool onNote = step.note >= 0;
-    const int note = (onNote ? step.note : gamepadNote) + delta;
+    const int note = gamepadNote + delta;
     if (note < 0 || note > Sequencer::STEP_NOTE_MAX)
         return;
 
     gamepadMessage = kGamepadNoMessage;
     gamepadNote = note;
-
-    if (!onNote)
-    {
-        gamepadShowTitleBar();
-        gamepadAudition(gamepadNote);
-        return;
-    }
-
-    if (!gamepadPitchGroup)
-        newFileManager.storePatternUndoRevision();
-    gamepadPitchGroup = true;
-
-    step.note = note;
-    gamepadInstr = step.instrument;
-    newFileManager.setActualPatternStructChanged();
-
-    refreshPattern();
+    gamepadScrollToCursor();
     gamepadShowTitleBar();
-    gamepadPreview(track, stepIdx);
+    gamepadLightUp();
+    gamepadAudition(gamepadNote);
 }
 
-// Center of the cross, or second tap on the step of the cursor
+// Center of the cross, or second tap on the pad of the cursor. Lit cell: removes the note, with its
+// chord. Dark cell: places a note. A step holds one note or one chord: if it already has one at
+// another height, it moves to the cursor.
 void cPatternEditor::gamepadToggleNote()
 {
     const uint8_t track = trackerPattern.actualTrack;
@@ -7492,11 +7519,12 @@ void cPatternEditor::gamepadToggleNote()
 
     newFileManager.storePatternUndoRevision();
 
-    const bool place = step.note < 0;
+    const bool place = !gamepadOnNote();
     if (place)
     {
+        if (step.note < 0)
+            step.instrument = gamepadInstrForTrack();
         step.note = gamepadNote;
-        step.instrument = gamepadInstrForTrack();
     }
     else
     {
@@ -7510,7 +7538,8 @@ void cPatternEditor::gamepadToggleNote()
         gamepadPreview(track, stepIdx);
 }
 
-// Puts a chord on the step of the cursor. The root is the note of the step, else the next note.
+// Puts a chord on the step of the cursor. On a lit cell the root of the step stays, only the chord
+// changes; on a dark cell the root is the pitch of the cursor.
 void cPatternEditor::gamepadSetChord(uint8_t chord, bool newRevision)
 {
     static constexpr uint8_t kType = Sequencer::strFxConsts::FX_TYPE_MIDI_CHORD;
@@ -7534,11 +7563,9 @@ void cPatternEditor::gamepadSetChord(uint8_t chord, bool newRevision)
     if (newRevision)
         newFileManager.storePatternUndoRevision();
 
-    if (!onNote)
-    {
+    if (newRevision && !gamepadOnNote())
         step.note = gamepadNote;
-        step.instrument = instr;
-    }
+    step.instrument = instr;
     step.fx[slot].type = kType;
     step.fx[slot].value = chord;
     newFileManager.setActualPatternStructChanged();
@@ -7588,15 +7615,20 @@ void cPatternEditor::gamepadPadEvent(uint8_t pad, uint8_t state)
 
     if (col < kMatrixStepCols)
     {
-        const int16_t view = trackerPattern.actualStep / kMatrixStepsPerPage;
-        const int16_t stepIdx = view * kMatrixStepsPerPage + row * kMatrixStepCols + col;
+        const int16_t stepIdx =
+          (trackerPattern.actualStep / kMatrixStepCols) * kMatrixStepCols + col;
+        const int8_t note = gamepadViewLow + (kMatrixRows - 1 - row);
         const auto& tr = sequencer.getPatternToUI()->track[trackerPattern.actualTrack];
         if (stepIdx > tr.length || stepIdx > Sequencer::MAXSTEP)
             return;
-        if (stepIdx == trackerPattern.actualStep)
+        if (stepIdx == trackerPattern.actualStep && note == gamepadNote)
+        {
             gamepadToggleNote();
-        else
-            gamepadGoTo(stepIdx);
+            return;
+        }
+        gamepadNote = note;
+        gamepadGoTo(stepIdx);
+        gamepadAudition(note);
         return;
     }
 
@@ -7678,7 +7710,8 @@ void cPatternEditor::gamepadAuditionStop()
     sequencer.stopManualNotes();
 }
 
-// left = "GAMEPAD | Track 3", right = "Step 5/32 : C-4 maj7", next note to place in brackets
+// left = "GAMEPAD | Track 3". Right, on the note of the step: "Step 5/32 : C4 maj7"; elsewhere the
+// pitch of the cursor in brackets, then what the step holds: "Step 5/32 : (E4) C4 maj7"
 void cPatternEditor::gamepadShowTitleBar()
 {
     if (mtConfig.general.patternInfo != 0)
@@ -7706,14 +7739,18 @@ void cPatternEditor::gamepadShowTitleBar()
     else
     {
         const bool onNote = step.note >= 0;
+        char cursorNote[10] = "";
+        if (step.note != gamepadNote)
+            snprintf(cursorNote, sizeof(cursorNote), "(%s) ", mtNotes[gamepadNote]);
         const uint8_t chord =
           (onNote && gamepadInstrPlaysChords(step.instrument)) ? gamepadStepChord(step) : 0;
         snprintf(rightTitleBarLabel,
                  sizeof(rightTitleBarLabel),
-                 onNote ? "Step %d/%d : %s %s" : "Step %d/%d : (%s)%s",
+                 "Step %d/%d : %s%s %s",
                  trackerPattern.actualStep + 1,
                  tr.length + 1,
-                 mtNotes[clamp<int>(onNote ? step.note : gamepadNote, 0, 127)],
+                 cursorNote,
+                 onNote ? mtNotes[step.note] : "",
                  chord > 0 ? gamepadChordName(chord) : "");
     }
     titleBar->showRightLabel(true);
@@ -7731,50 +7768,52 @@ void cPatternEditor::gamepadLightUp()
     const uint8_t track = trackerPattern.actualTrack;
     const auto& tr = sequencer.getPatternToUI()->track[track];
     const int16_t cursor = clamp<int>(trackerPattern.actualStep, 0, Sequencer::MAXSTEP);
-    const int16_t firstStep = (cursor / kMatrixStepsPerPage) * kMatrixStepsPerPage;
+    const int16_t firstStep = (cursor / kMatrixStepCols) * kMatrixStepCols;
 
     const int16_t playStep =
       sequencer.isStop() ? -1 : (int16_t)sequencer.ptrPlayer->track[track].actual_pos;
     gamepadLastPlayStep = playStep;
 
-    // Note = strong, cursor = mid level on a note and dim on an empty step. The steps that only
-    // keep FX are not shown here, they would look like the cursor.
-    for (uint8_t i = 0; i < kMatrixStepsPerPage; i++)
+    // Grid: dark at rest. Every pitch heard is lit, so a chord lights several pads of its column.
+    // Note = strong (dark while the playhead is on it), cursor = dim on an empty cell, mid level
+    // on a note.
+    for (uint8_t col = 0; col < kMatrixStepCols; col++)
     {
-        const int16_t stepIdx = firstStep + i;
+        const int16_t stepIdx = firstStep + col;
         if (stepIdx > tr.length || stepIdx > Sequencer::MAXSTEP)
             break;
-        const uint8_t pad = (i / kMatrixStepCols) * kMatrixCols + i % kMatrixStepCols;
-        const bool onNote = tr.step[stepIdx].note >= 0;
-
-        uint8_t level = 0;
-        if (stepIdx == playStep)
-            level = onNote ? 0 : front; // playhead = inverted pad, as in the Matrix
-        else if (stepIdx == cursor)
-            level = onNote ? mid : dim;
-        else if (onNote)
-            level = front;
-
-        if (level > 0)
-            padsBacklight.setBackLayer(1, level, pad);
+        for (uint8_t row = 0; row < kMatrixRows; row++)
+        {
+            const int note = gamepadViewLow + (kMatrixRows - 1 - row);
+            const bool isNote = gamepadStepPlays(tr.step[stepIdx], note);
+            uint8_t level = 0;
+            if (stepIdx == cursor && note == gamepadNote)
+                level = isNote ? mid : dim;
+            else if (isNote && stepIdx != playStep)
+                level = front;
+            if (level > 0)
+                padsBacklight.setBackLayer(1, level, row * kMatrixCols + col);
+        }
     }
 
     const auto& step = tr.step[cursor];
-    const bool onNote = step.note >= 0;
     const bool chords =
-      gamepadInstrPlaysChords(onNote ? step.instrument : gamepadInstrForTrack());
-    const uint8_t stepChord = onNote ? gamepadStepChord(step) : 0;
+      gamepadInstrPlaysChords(step.note >= 0 ? step.instrument : gamepadInstrForTrack());
+    const uint8_t stepChord = gamepadOnNote() ? gamepadStepChord(step) : 0;
 
+    // The four directions stand out; everything else on this side stays below them.
     for (uint8_t row = 0; row < kMatrixRows; row++)
     {
         for (uint8_t i = 0; i < 4; i++)
         {
             const uint8_t function = kGamepadFunctions[row][i];
             uint8_t level = dim;
-            if (function == gpCenter)
+            if (function == gpUp || function == gpDown || function == gpLeft || function == gpRight)
+                level = front;
+            else if (function == gpCenter)
                 level = mid;
             else if (function < gpUp)
-                level = !chords ? 0 : (stepChord == function - gpChord ? front : dim);
+                level = !chords ? 0 : (stepChord == function - gpChord ? mid : dim);
             if (level > 0)
                 padsBacklight.setBackLayer(1, level, row * kMatrixCols + kMatrixStepCols + i);
         }
@@ -7860,6 +7899,8 @@ void cPatternEditor::melodicAfterUndo()
     alphaHistoryCount = 0; // its entries no longer match the pattern
     rhythmTakeOpen = false;
     rhythmPitchOpen = false;
+    if (melodicMode == kPadModeGamepad)
+        gamepadSnapToNote();
     gamepadGoTo(trackerPattern.actualStep);
 }
 

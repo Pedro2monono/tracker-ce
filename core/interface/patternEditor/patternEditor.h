@@ -511,7 +511,7 @@ class cPatternEditor : public ModuleBase
     // Gamepad mode: the cursor is trackerPattern.actualStep, on the selected track
     int8_t gamepadNote = 60;          // next note to place, used by all the melodic modes
     uint8_t gamepadInstr = 0;         // instrument of the next note to place
-    bool gamepadPitchGroup = false;   // successive pitch moves on a step share one undo revision
+    int8_t gamepadViewLow = 58;       // pitch of the bottom row of the grid
     int8_t gamepadHeldChordPad = -1;  // chord pad held: the encoder browses all the chords
     uint8_t gamepadHeldChord = 0;
     int16_t gamepadLastPlayStep = -1;
@@ -530,6 +530,9 @@ class cPatternEditor : public ModuleBase
     void gamepadEncoder(int16_t value);
     void gamepadGoTo(int16_t stepIdx);
     void gamepadMove(int8_t delta);
+    void gamepadSnapToNote();
+    void gamepadScrollToCursor();
+    bool gamepadOnNote();
     void gamepadPitch(int8_t delta);
     void gamepadToggleNote();
     void gamepadSetChord(uint8_t chord, bool newRevision);

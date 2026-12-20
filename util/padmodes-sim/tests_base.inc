@@ -13,19 +13,29 @@ int main(){
  shiftPat(); tap(interfaceButtonPattern); CK(!PTE->padModeListOpen&&PTE->getPadMode()==0);
  shiftPat(); pt(PAD(1,12)); CK(PTE->getPadMode()==4); dump("gamepad");
  shiftPat(); pt(PAD(2,9)); CK(PTE->getPadMode()==0); CK(PTE->padModeLast==4);
- // ---- gamepad
- wipe(); mode(4); int c=0;
- tap(interfaceButtonRight); tap(interfaceButtonRight); CK(PTE->trackerPattern.actualStep==2); CK(PTE->trackerPattern.actualTrack==2); tap(interfaceButtonLeft); jog(3); CK(PTE->trackerPattern.actualStep==4);
- pt(PAD(2,10)); CK(st(4).note==60); CK(count("ON 60")>=1||!sequencer.isStop()); dump("gp pose"); int n0=st(4).note; ui(300);
- pt(PAD(1,10)); CK(st(4).note==61); tap(interfaceButtonDown); CK(st(4).note==60); pt(PAD(1,12)); CK(st(4).note==72); pt(PAD(2,12)); CK(st(4).note==60);
- pt(PAD(1,9)); CK(st(4).fx[1].type==S::strFxConsts::FX_TYPE_MIDI_CHORD&&st(4).fx[1].value==5); dump("gp maj"); CK(led(PAD(1,9))==31);
- pd(PAD(1,11)); CK(st(4).fx[1].value==4); jog(1); CK(st(4).fx[1].value==5); jog(1); CK(st(4).fx[1].value==6); pu(PAD(1,11)); jog(1); CK(PTE->trackerPattern.actualStep==5);
- pt(PAD(1,5)); CK(PTE->trackerPattern.actualStep==4&&st(4).note==60); pt(PAD(1,5)); CK(st(4).note==-1&&st(4).fx[1].type==0); pt(PAD(1,5)); CK(st(4).note==60);
- tap(interfaceButton5); dump("gp undo"); CK(st(4).note==-1);
- jog(-5); CK(PTE->trackerPattern.actualStep==31);
- // preview sounds, incl. chord
- sequencer.stop(); ev.clear(); pt(PAD(1,9)); ticks(60); CK(count("ON")>=3); CK(count("ON")==count("OFF")||sequencer.isStop());
- ui(300); wipe(); ev.clear(); pt(PAD(1,10)); CK(count("ON 73")==1||count("ON")==1); now+=400; PTE->update(); CK(count("OFF")>=1);
+ // ---- gamepad: grid, column = step, row = semitone, high notes at the top
+ wipe(); mode(4); auto lit=[&]{int n=0;for(int r=1;r<=4;r++)for(int q=1;q<=8;q++)n+=led(PAD(r,q))>0;return n;};
+ int lo=PTE->gamepadViewLow; CK(PTE->gamepadNote==60&&lo==59); CK(lit()==1&&led(PAD(3,1))==5); CK(led(PAD(1,10))==31&&led(PAD(3,10))==31&&led(PAD(2,9))==31&&led(PAD(2,11))==31&&led(PAD(2,10))==10&&led(PAD(1,12))==5&&led(PAD(1,9))==5);
+ tap(interfaceButtonRight); tap(interfaceButtonRight); CK(PTE->trackerPattern.actualStep==2&&PTE->trackerPattern.actualTrack==2&&lit()==1&&led(PAD(3,3))==5); tap(interfaceButtonLeft); jog(-1); CK(PTE->trackerPattern.actualStep==0);
+ pt(PAD(2,10)); CK(st(0).note==60&&led(PAD(3,1))==10); dump("gp pose"); sequencer.stop(); ui(300);
+ // walking does not move the note, and scrolls
+ pt(PAD(1,10)); CK(st(0).note==60&&led(PAD(3,1))==31&&led(PAD(2,1))==5); tap(interfaceButtonUp); tap(interfaceButtonUp); CK(PTE->gamepadNote==63&&PTE->gamepadViewLow==60&&led(PAD(4,1))==31&&led(PAD(1,1))==5); dump("gp au-dessus"); ui(300);
+ for(int q=0;q<3;q++)pt(PAD(3,10)); CK(PTE->gamepadNote==60);
+ // chord: every note of the column is lit while walking
+ pt(PAD(1,9)); sequencer.stop(); ui(300); CK(st(0).note==60&&st(0).fx[1].type==S::strFxConsts::FX_TYPE_MIDI_CHORD&&st(0).fx[1].value==5); dump("gp maj"); CK(led(PAD(1,9))==10);
+ std::set<int> seen; for(int q=0;q<12;q++){ for(int r=1;r<=4;r++){int n=PTE->gamepadViewLow+4-r; if(led(PAD(r,1))>=10)seen.insert(n); } if(q<11)pt(PAD(1,10)); ui(300);} CK((seen==std::set<int>{60,64,67})); CK(st(0).note==60);
+ pt(PAD(1,11)); sequencer.stop(); ui(300); CK(st(0).note==71&&st(0).fx[1].value==4); // dark cell: the chord moves there
+ for(int q=0;q<3;q++)pt(PAD(1,10)); CK(PTE->gamepadNote==74); dump("gp tierce"); pt(PAD(4,9)); CK(st(0).note==71&&st(0).fx[1].value==1); // lit cell: same root
+ sequencer.stop(); ui(300); CK(led(PAD(2,1))==31&&led(PAD(1,1))==5);
+ for(int q=0;q<3;q++)pt(PAD(3,10)); pd(PAD(1,9)); jog(1); CK(st(0).fx[1].value==6&&st(0).note==71); pu(PAD(1,9)); sequencer.stop(); ui(300); jog(1); CK(PTE->trackerPattern.actualStep==1); jog(-1);
+ for(int q=0;q<4;q++)pt(PAD(1,10)); CK(PTE->gamepadOnNote()); pt(PAD(2,10)); CK(st(0).note==-1&&st(0).fx[1].type==0);
+ // taps on the grid: cursor first, then place / remove, at the pitch of the row
+ wipe(); int lw=PTE->gamepadViewLow; pt(PAD(4,5)); CK(PTE->trackerPattern.actualStep==4&&PTE->gamepadNote==lw&&st(4).note==-1); pt(PAD(4,5)); CK(st(4).note==lw); sequencer.stop(); ui(300); pt(PAD(1,5)); CK(st(4).note==lw&&PTE->gamepadNote==lw+3&&led(PAD(4,5))==31); pt(PAD(1,5)); CK(st(4).note==lw+3); sequencer.stop(); ui(300); pt(PAD(1,5)); CK(st(4).note==-1);
+ tap(interfaceButton5); CK(st(4).note==lw+3&&PTE->gamepadNote==lw+3); tap(interfaceButton5); CK(st(4).note==lw&&PTE->gamepadNote==lw); tap(interfaceButton5); CK(st(4).note==-1); dump("gp undo");
+ jog(-5); CK(PTE->trackerPattern.actualStep==31); CK(led(PAD(4,8))==5||lit()==1); tap(interfaceButtonRight); CK(PTE->trackerPattern.actualStep==0);
+ pt(PAD(1,12)); CK(PTE->gamepadNote==lw+12); pt(PAD(2,12));
+ ui(300); sequencer.stop(); ev.clear(); pt(PAD(1,9)); ticks(60); CK(count("ON")>=3); CK(count("ON")==count("OFF")||sequencer.isStop());
+ ui(300); wipe(); ev.clear(); pt(PAD(1,10)); CK(count("ON")==1); now+=400; PTE->update(); CK(count("OFF")>=1);
  // ---- alpha
  wipe(); mode(3); dump("alpha"); CK(L1[3]=="Keyboard"&&L2[3]=="Normal");
  int base=PTE->keyboardBase; printf("base=%d note=%d\n",base,PTE->gamepadNote);
