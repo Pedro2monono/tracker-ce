@@ -434,6 +434,9 @@ class cPatternEditor : public ModuleBase
     void melodicPadEvent(uint8_t pad, uint8_t state);
     void melodicEncoder(int16_t value);
     void melodicArrow(uint8_t direction);
+    void melodicShiftArrow(uint8_t direction);
+    void melodicStepMove(int8_t delta);
+    void melodicAfterDelete();
     void melodicLightUp();
     void melodicShowTitleBar();
     void melodicAfterUndo();
@@ -499,6 +502,7 @@ class cPatternEditor : public ModuleBase
     void rhythmToggleStep(uint16_t stepIdx);
     void rhythmPitchKey(uint8_t pad, int8_t note);
     void rhythmBack();
+    void rhythmSelectNote(int8_t direction);
     void rhythmErasePassed();
     void rhythmOpenTake();
     int8_t rhythmNextNote(bool consume);

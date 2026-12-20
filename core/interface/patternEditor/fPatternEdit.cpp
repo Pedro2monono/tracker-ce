@@ -570,7 +570,12 @@ void cPatternEditor::refreshPattern()
     //----------------------------------------------------------------------------
     // handle selection and playhead
 
-    if (editMode == 0) // green mode
+    // In green mode the cursor sticks to the playhead during playback. The melodic modes need it
+    // free, as in red mode, except the rhythm pass where the screen follows the taps.
+    const bool freeCursor =
+      melodicMode != 0 && !(melodicMode == kPadModeRhythm && !rhythmPitchPass);
+
+    if (editMode == 0 && !freeCursor) // green mode
     {
         if (sequencer.isPlayingSelectionLooped())
         {
@@ -653,7 +658,8 @@ void cPatternEditor::refreshPattern()
         {
             trackerPattern.middleVisibleStep = trackerPattern.actualStep + 5;
         }
-        else if (editMode == 0 && sequencer.isPlay() && !sequencer.isPlayingSelection())
+        else if (editMode == 0 && !freeCursor && sequencer.isPlay() &&
+                 !sequencer.isPlayingSelection())
         {
             if (trackerPattern.actualStep > trackerPattern.middleVisibleStep &&
                 trackerPattern.actualStep < seq->track[0].length - 5)
@@ -2621,7 +2627,7 @@ void cPatternEditor::previousStep()
 {
     uint8_t shiftPressed = buttons->isButtonPressed(interfaceButtonShift);
 
-    if (PTE->editMode == 0)
+    if (PTE->editMode == 0 && melodicMode == 0)
     {
         if (!sequencer.isStop())
         {
@@ -2692,7 +2698,7 @@ void cPatternEditor::nextStep()
 {
     uint8_t shiftPressed = buttons->isButtonPressed(interfaceButtonShift);
 
-    if (PTE->editMode == 0)
+    if (PTE->editMode == 0 && melodicMode == 0)
     {
         if (!sequencer.isStop())
         {
@@ -3290,7 +3296,8 @@ static void functDeleteBackspace(uint8_t state)
 
     if (state == buttonPress || state == buttonHold)
     {
-        if (PTE->editMode == 1)
+        const bool padMode = PTE->getPadMode() != cPatternEditor::kPadModeNormal;
+        if (PTE->editMode == 1 || padMode) // the pad modes write without Rec
         {
             newFileManager.storePatternUndoRevision();
 
@@ -3355,10 +3362,15 @@ static void functDeleteBackspace(uint8_t state)
                 {
                     sequencer.clearSelected(getSelectedElement());
                 }
-                PTE->moveCursorByStep();
+                if (!padMode)
+                    PTE->moveCursorByStep();
             }
 
             newFileManager.setActualPatternStructChanged();
+            if (PTE->melodicMode != 0)
+                PTE->melodicAfterDelete();
+            if (PTE->matrixMode)
+                PTE->lightUpPadBoard();
         }
 
         PTE->refreshPattern();
@@ -6087,8 +6099,9 @@ bool cPatternEditor::padModeArrow(uint8_t direction)
     if (melodicMode != 0 && mtPopups.getStepPopupState() == stepPopupNone &&
         !buttons->isButtonPressed(interfaceButtonPattern))
     {
-        // fixed directions, whatever the pattern arrangement; Shift + arrow is not used
-        if (!buttons->isButtonPressed(interfaceButtonShift))
+        if (buttons->isButtonPressed(interfaceButtonShift))
+            melodicShiftArrow(direction); // native selection of steps
+        else
             melodicArrow(direction);
         return true;
     }
@@ -7843,8 +7856,9 @@ void cPatternEditor::melodicEncoder(int16_t value)
     {
         case kPadModeGamepad: gamepadEncoder(value); break;
         case kPadModeAlpha:
+        case kPadModeRhythm:
             if (value != 0)
-                gamepadMove(value > 0 ? 1 : -1);
+                melodicStepMove(value > 0 ? 1 : -1);
             break;
         default: break;
     }
@@ -7852,20 +7866,76 @@ void cPatternEditor::melodicEncoder(int16_t value)
 
 void cPatternEditor::melodicArrow(uint8_t direction)
 {
-    if (melodicMode == kPadModeGamepad || melodicMode == kPadModeAlpha)
-    {
-        if (direction == moveLeft)
-            gamepadMove(-1);
-        if (direction == moveRight)
-            gamepadMove(1);
-    }
     if (melodicMode == kPadModeGamepad)
     {
-        if (direction == moveUp)
-            gamepadPitch(1);
-        if (direction == moveDown)
-            gamepadPitch(-1);
+        switch (direction)
+        {
+            case moveLeft: gamepadMove(-1); break;
+            case moveRight: gamepadMove(1); break;
+            case moveUp: gamepadPitch(1); break;
+            case moveDown: gamepadPitch(-1); break;
+            default: break;
+        }
+        return;
     }
+
+    // Up / Down follow the screen, as in the normal tracker. Left / Right do the same, because
+    // these modes stay on one track.
+    melodicStepMove((direction == moveUp || direction == moveLeft) ? -1 : 1);
+}
+
+void cPatternEditor::melodicStepMove(int8_t delta)
+{
+    if (melodicMode == kPadModeRhythm)
+    {
+        if (rhythmPitchPass)
+        {
+            rhythmSelectNote(delta); // from note to note
+            return;
+        }
+        gamepadMove(delta);
+        rhythmPage = (trackerPattern.actualStep / kMatrixStepsPerPage) % kMatrixPages;
+        melodicShowTitleBar();
+        melodicLightUp();
+        return;
+    }
+    gamepadMove(delta);
+}
+
+// Shift + arrow selects steps as in the normal tracker, Shift + Up on the first step selects the
+// whole track. The selection never leaves the track of the mode.
+void cPatternEditor::melodicShiftArrow(uint8_t direction)
+{
+    if (mtConfig.general.patternArrangement >= kPatternArrangementCount)
+        return;
+    switch (arrangementDirection[mtConfig.general.patternArrangement][direction])
+    {
+        case moveUp: previousStep(); break;
+        case moveDown: nextStep(); break;
+        default: return;
+    }
+    trackerPattern.selectStartTrack = trackerPattern.actualTrack;
+    trackerPattern.selectEndTrack = trackerPattern.actualTrack;
+    refreshPattern();
+    melodicShowTitleBar();
+}
+
+// Delete: the notes go with their chords, then the selection is dropped
+void cPatternEditor::melodicAfterDelete()
+{
+    auto& tr = sequencer.getPatternToUI()->track[trackerPattern.actualTrack];
+    for (int s = sequencer.selection.firstStep; s <= sequencer.selection.lastStep; s++)
+    {
+        if (s <= Sequencer::MAXSTEP && tr.step[s].note == Sequencer::STEP_NOTE_EMPTY)
+            melodicClearNote(tr.step[s]);
+    }
+    const int16_t cursor = trackerPattern.actualStep;
+    const int8_t note = gamepadNote;
+    melodicAfterUndo();
+    gamepadNote = note;
+    trackerPattern.actualStep = cursor;
+    melodicShowTitleBar();
+    melodicLightUp();
 }
 
 void cPatternEditor::melodicLightUp()
@@ -8505,6 +8575,21 @@ void cPatternEditor::rhythmPitchKey(uint8_t pad, int8_t note)
     melodicLightUp();
 }
 
+// "rhythm first": selects the next or previous note of the track, and plays it
+void cPatternEditor::rhythmSelectNote(int8_t direction)
+{
+    if (rhythmNotesFirst)
+        return;
+    rhythmPitchStep = rhythmFindNote(rhythmPitchStep, direction);
+    if (rhythmPitchStep >= 0)
+    {
+        gamepadGoTo(rhythmPitchStep);
+        gamepadPreview(trackerPattern.actualTrack, rhythmPitchStep);
+    }
+    melodicShowTitleBar();
+    melodicLightUp();
+}
+
 // "rhythm first": returns to the previous note; "notes first": removes the last pitch
 void cPatternEditor::rhythmBack()
 {
@@ -8517,13 +8602,8 @@ void cPatternEditor::rhythmBack()
     }
     else
     {
-        rhythmPitchStep = rhythmFindNote(rhythmPitchStep, -1);
-        if (rhythmPitchStep >= 0)
-        {
-            trackerPattern.actualStep = rhythmPitchStep;
-            refreshPattern();
-            gamepadPreview(trackerPattern.actualTrack, rhythmPitchStep);
-        }
+        rhythmSelectNote(-1);
+        return;
     }
     melodicShowTitleBar();
     melodicLightUp();
