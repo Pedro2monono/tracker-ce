@@ -2127,7 +2127,9 @@ void functEncoder(int16_t value)
 
     if (PTE->padModeListOpen && PTE->selectedPlace < 0)
     {
-        PTE->padModeListMove(value);
+        // one notch = one line: Shift, often still held here, multiplies the encoder value
+        if (value != 0)
+            PTE->padModeListMove(value > 0 ? 1 : -1);
         return;
     }
 
