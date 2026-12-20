@@ -399,6 +399,26 @@ class cPatternEditor : public ModuleBase
 
     void matrixEnter();
     void matrixExit();
+
+    // list of the pad modes (Shift + Pattern), drawn with the list control of the Fill popup
+    enum PadMode : uint8_t
+    {
+        kPadModeNormal = 0,
+        kPadModeMatrix,
+        kPadModeCount
+    };
+    bool padModeListOpen = false;
+    uint8_t padModeListPos = 0;
+    uint8_t padModeLast = kPadModeMatrix; // last mode used, for the session
+    strList padModeList = {};
+    uint8_t getPadMode() const { return matrixMode ? kPadModeMatrix : kPadModeNormal; }
+    void padModeListShow();
+    void padModeListHide();
+    void padModeListMove(int16_t value);
+    void padModeListConfirm();
+    bool padModeArrow(uint8_t direction);
+    void showPadModeListControl();
+    void hidePadModeListControl();
     void matrixPadEvent(uint8_t pad, uint8_t state);
     void matrixLightUp();
     uint8_t matrixLayer = 0;           // 0..11 = Trig, Vel, Micro, Chance, Roll, Gate, Pan, Rev, LP, Delay, Reverb, CC A

@@ -397,6 +397,7 @@ void cPatternEditor::stop()
         fillState = 0;
     }
 
+    padModeListHide();
     matrixMode = false; // MATRIX PROTOTYPE: leaving the module leaves the sub-mode
 
     padsBacklight.clearGlobalPads(1, 1, 1);
@@ -533,6 +534,10 @@ void cPatternEditor::refreshPattern()
     if (mtPopups.getStepPopupState() == stepPopupNone)
     {
         trackerPattern.popupMode &= ~(2 | 4);
+        if (padModeListOpen)
+        {
+            trackerPattern.popupMode |= 2; // the mode list covers the right side
+        }
     }
 
     //----------------------------------------------------------------------------
@@ -1093,6 +1098,8 @@ void cPatternEditor::moveCursorByStepParallel()
 
 void cPatternEditor::cancelPopups()
 {
+    padModeListHide(); // any other button closes the mode list without changing the mode
+
     uint8_t popup_type = mtPopups.getStepPopupState();
     if (popup_type != stepPopupNone)
     {
@@ -2080,6 +2087,12 @@ void functEncoder(int16_t value)
         return;
     }
 
+    if (PTE->padModeListOpen && PTE->selectedPlace < 0)
+    {
+        PTE->padModeListMove(value);
+        return;
+    }
+
     // MATRIX PROTOTYPE: encoder edits the note of the held step pads
     if (PTE->matrixMode && PTE->matrixHeldMask != 0 && PTE->selectedPlace < 0 &&
         mtPopups.getStepPopupState() == stepPopupNone && PTE->fillState == 0)
@@ -2215,6 +2228,9 @@ static void functShift(uint8_t state)
 
 static void functLeft()
 {
+    if (PTE->padModeArrow(moveLeft))
+        return;
+
     if (PTE->fillState > 0)
     {
         PTE->changeFillPlace(-1);
@@ -2265,6 +2281,9 @@ static void functLeft()
 
 static void functRight()
 {
+    if (PTE->padModeArrow(moveRight))
+        return;
+
     if (PTE->fillState > 0)
     {
         PTE->changeFillPlace(1);
@@ -2315,6 +2334,9 @@ static void functRight()
 
 static void functUp()
 {
+    if (PTE->padModeArrow(moveUp))
+        return;
+
     if (PTE->fillState > 0)
     {
         bool isList = (PTE->fillPlace == 0 || PTE->fillPlace == 2 || PTE->fillPlace == 3) ||
@@ -2348,6 +2370,9 @@ static void functUp()
 
 static void functDown()
 {
+    if (PTE->padModeArrow(moveDown))
+        return;
+
     if (PTE->fillState > 0)
     {
         bool isList = (PTE->fillPlace == 0 || PTE->fillPlace == 2 || PTE->fillPlace == 3) ||
@@ -2933,15 +2958,15 @@ static void functFx2(uint8_t state)
 
 static void functPattern(uint8_t state)
 {
-    // MATRIX PROTOTYPE: Shift + Pattern toggles the matrix sub-mode
+    // Shift + Pattern opens the mode list, a second one enters the selected mode
     if (state == buttonPress && PTE->buttons->isButtonPressed(interfaceButtonShift) &&
         PTE->fillState == 0 && PTE->selectedPlace < 0 && !PTE->keyboardManager.getState())
     {
         PTE->matrixPatternBtnConsumed = true;
-        if (PTE->matrixMode)
-            PTE->matrixExit();
+        if (PTE->padModeListOpen)
+            PTE->padModeListConfirm();
         else
-            PTE->matrixEnter();
+            PTE->padModeListShow();
         return;
     }
     if (state == buttonRelease && PTE->matrixPatternBtnConsumed)
@@ -3512,6 +3537,7 @@ static void functPreview()
 
 static void functFill()
 {
+    PTE->padModeListHide(); // the Fill popup uses the same list control
     PTE->fillState = 1;
     PTE->undoRedoButtonReleaseBlocker = 1;
     PTE->trackerPattern.popupMode |= 1;
@@ -4740,6 +4766,9 @@ static void functPads(uint8_t pad, uint8_t state, int16_t velo)
         return;
     }
 
+    if (PTE->padModeListOpen)
+        return;
+
     // MATRIX PROTOTYPE: pads are owned by the matrix sub-mode (unless a native popup is open, D-14)
     if (PTE->matrixMode && mtPopups.getStepPopupState() == stepPopupNone && PTE->fillState == 0)
     {
@@ -5842,6 +5871,74 @@ void cPatternEditor::matrixValidateStash()
         matrixDefaultInstr = sequencer.changeInstrumentInSpecificOrder(
           mtProject.values.lastUsedInstrument, 0, !isSampleTrack(track));
     }
+}
+
+// ---- mode list ----
+// In normal mode the last used mode is preselected; in a mode, "Normal tracker" is. So the same
+// double Shift + Pattern enters and leaves.
+void cPatternEditor::padModeListShow()
+{
+    cancelPopups();
+
+    // pads held at this moment will not get their release
+    matrixHeldMask = 0;
+    matrixCreatedMask = 0;
+    matrixHeldEdited = false;
+
+    padModeListOpen = true;
+    padModeListPos = (getPadMode() == kPadModeNormal) ? padModeLast : (uint8_t)kPadModeNormal;
+
+    refreshPattern(); // leaves the right side free
+    showPadModeListControl();
+}
+
+void cPatternEditor::padModeListHide()
+{
+    if (!padModeListOpen)
+        return;
+    padModeListOpen = false;
+    hidePadModeListControl();
+    refreshPattern();
+}
+
+void cPatternEditor::padModeListMove(int16_t value)
+{
+    padModeListPos = clamp<int>(padModeListPos + value, 0, kPadModeCount - 1);
+    display.setControlValue(param1PopupListControl, padModeListPos);
+    display.refreshControl(param1PopupListControl);
+}
+
+void cPatternEditor::padModeListConfirm()
+{
+    uint8_t mode = padModeListPos;
+    padModeListHide();
+    if (mode == getPadMode())
+        return;
+
+    if (matrixMode)
+        matrixExit();
+
+    if (mode == kPadModeMatrix)
+        matrixEnter();
+
+    if (mode != kPadModeNormal)
+        padModeLast = mode;
+}
+
+// Arrow keys of the mode list. Returns false when the native function must run.
+bool cPatternEditor::padModeArrow(uint8_t direction)
+{
+    if (fillState > 0 || selectedPlace >= 0)
+        return false;
+
+    if (padModeListOpen)
+    {
+        if (direction == moveUp || direction == moveDown)
+            padModeListMove(direction == moveUp ? -1 : 1);
+        return true;
+    }
+
+    return false;
 }
 
 void cPatternEditor::matrixEnter()

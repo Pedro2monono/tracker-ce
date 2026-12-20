@@ -1120,6 +1120,41 @@ void cPatternEditor::refreshFillStep()
     refreshFillDensity();
 }
 
+// The list takes the place of the native instrument list (right side of the screen) and borrows
+// the "Fill type" control, because the number of display controls is limited.
+static const char* const kPadModeNames[cPatternEditor::kPadModeCount] = { "Normal tracker",
+                                                                          "Matrix" };
+
+void cPatternEditor::showPadModeListControl()
+{
+    padModeList.start = padModeListPos;
+    padModeList.length = kPadModeCount;
+    padModeList.linesCount = kPadModeCount;
+    padModeList.data = (char**)kPadModeNames;
+    padModeList.lineWidthMax = 800 / 4 - 30;
+    padModeList.lineTextLenMax = 21;
+
+    display.setControlSize(param1PopupListControl, 198, 390);
+    display.setControlPosition(param1PopupListControl, 600, 30);
+    display.setControlData(param1PopupListControl, &padModeList);
+    display.setControlValue(param1PopupListControl, padModeListPos);
+    display.setControlShow(param1PopupListControl);
+    display.refreshControl(param1PopupListControl);
+    display.synchronizeRefresh();
+}
+
+void cPatternEditor::hidePadModeListControl()
+{
+    display.setControlHide(param1PopupListControl);
+    display.refreshControl(param1PopupListControl);
+
+    // geometry given by initDisplayControls()
+    display.setControlSize(param1PopupListControl, 800 / 8 - 3, 140 + 8 * 28);
+    display.setControlPosition(param1PopupListControl, (800 / 8) * (1) + 1, 58);
+    display.setControlData(param1PopupListControl, &fillTypeList);
+    display.synchronizeRefresh();
+}
+
 void cPatternEditor::hideFillPopup()
 {
     display.setControlHide(param1PopupListControl);
