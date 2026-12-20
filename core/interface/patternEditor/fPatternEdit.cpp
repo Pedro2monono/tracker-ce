@@ -8569,7 +8569,6 @@ void cPatternEditor::rhythmFillTapTexts()
         const RhythmSound sound = rhythmTapSound(i);
         const bool assigned = !rhythmNotesFirst &&
                               rhythmTaps[trackerPattern.actualTrack][i].instr == sound.instr;
-        const uint8_t slices = rhythmSliceCount(sound.instr);
 
         snprintf(top, len, "Tap");
         bottom[0] = 0;

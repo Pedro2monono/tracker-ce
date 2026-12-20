@@ -1860,6 +1860,17 @@ void Synth::updateToSettings(const strMtValues& settings, bool resetAllVoices)
 void Synth::initSynthPartSettings(int part, SynthPartSettings& settings)
 {
     settings = kDefaultSettings.at(part);
+    if (part == 0)
+    {
+        // Synth 1 = PERC in a new project, the drum kit of the Matrix plays it. Looked up by type:
+        // its place in the alphabetical list depends on the .psyn files of the SD card.
+        const auto drums =
+          std::ranges::find(synthTypes, polysynth::InstrumentTypeId::kDrumSynth);
+        if (drums != synthTypes.end())
+        {
+            settings.synthType = static_cast<int>(std::distance(synthTypes.begin(), drums));
+        }
+    }
     if (!synthTypes.empty() && settings.synthType >= static_cast<int>(synthTypes.size()))
     {
         settings.synthType = 0;
