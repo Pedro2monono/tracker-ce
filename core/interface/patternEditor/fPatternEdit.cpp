@@ -5267,6 +5267,11 @@ void cPatternEditor::setActionButtonPage1Funct()
     else
     {
         ip->setButtonObj(interfaceButton4, buttonPress, functPreview);
+        if (matrixMode) // MATRIX PROTOTYPE (T-01): the Matrix writes without Rec
+        {
+            ip->setButtonObj(interfaceButton5, functUndo);
+            ip->setButtonObj(interfaceButton6, functRedo);
+        }
     }
 
     ip->setButtonObj(interfaceButton7, buttonPress, functNextActionButtonPage);
@@ -5467,6 +5472,57 @@ static int8_t matrixFindFxSlot(const Sequencer::strPattern::strTrack::strStep& s
             return slot;
     }
     return -1;
+}
+
+// FX of a step in display order (FX1 then FX2), "Roll + Gate"; skipType is left out. When the
+// names do not fit in len, falls back to the letters shown in the pattern ("R+q").
+static void matrixFxListLabel(char* out,
+                              size_t len,
+                              const Sequencer::strPattern::strTrack::strStep& step,
+                              uint8_t skipType)
+{
+    using Fx = Sequencer::strFxConsts;
+    const char* names[2] = { nullptr, nullptr };
+    char letters[2] = { 0, 0 };
+    uint8_t n = 0;
+    for (int8_t slot = 1; slot >= 0; slot--)
+    {
+        uint8_t type = step.fx[slot].type;
+        if (type == Fx::FX_TYPE_NONE || type == skipType)
+            continue;
+        uint8_t id = interfaceGlobals.fxIdToName(type);
+        letters[n] = interfaceGlobals.fxNames[id][0];
+        switch (type) // same names as the layers, else the native short name
+        {
+            case Fx::FX_TYPE_GATE_LENGTH: names[n] = "Gate"; break;
+            case Fx::FX_TYPE_REVERSE_PLAYBACK: names[n] = "Reverse"; break;
+            case Fx::FX_TYPE_FILTER_LOWPASS: names[n] = "LP Filter"; break;
+            case Fx::FX_TYPE_FILTER_HIGHPASS: names[n] = "HP Filter"; break;
+            case Fx::FX_TYPE_FILTER_BANDPASS: names[n] = "BP Filter"; break;
+            case Fx::FX_TYPE_DELAY_SEND: names[n] = "Delay"; break;
+            case Fx::FX_TYPE_REVERB_SEND: names[n] = "Reverb"; break;
+            case Fx::FX_TYPE_SEND_CC_A: names[n] = "CC A"; break;
+            case Fx::FX_TYPE_SEND_CC_B: names[n] = "CC B"; break;
+            case Fx::FX_TYPE_SEND_CC_C: names[n] = "CC C"; break;
+            case Fx::FX_TYPE_SEND_CC_D: names[n] = "CC D"; break;
+            case Fx::FX_TYPE_SEND_CC_E: names[n] = "CC E"; break;
+            case Fx::FX_TYPE_SEND_CC_F: names[n] = "CC F"; break;
+            default: names[n] = interfaceGlobals.fxShortNames[id]; break;
+        }
+        n++;
+    }
+
+    out[0] = 0;
+    if (n == 0)
+        return;
+    int written = (n == 2) ? snprintf(out, len, "%s + %s", names[0], names[1])
+                           : snprintf(out, len, "%s", names[0]);
+    if (written < (int)len)
+        return;
+    if (n == 2)
+        snprintf(out, len, "%c+%c", letters[0], letters[1]);
+    else
+        snprintf(out, len, "%c", letters[0]);
 }
 
 // slot to write this type on a step: its own slot, else a free one (preferably the slot the type
@@ -5711,6 +5767,25 @@ static bool matrixRangeFxSpec(uint8_t layer, uint8_t& fxType, int16_t& maxVal)
     }
 }
 
+// FX type written by a layer, FX_TYPE_NONE for Trig, Velocity and Microtiming
+static uint8_t matrixLayerFxType(uint8_t layer)
+{
+    using Fx = Sequencer::strFxConsts;
+    uint8_t fxType = Fx::FX_TYPE_NONE;
+    int16_t maxVal = 0;
+    if (matrixRangeFxSpec(layer, fxType, maxVal))
+        return fxType;
+    switch (layer)
+    {
+        case kMatrixLayerChance: return Fx::FX_TYPE_CHANCE;
+        case kMatrixLayerRoll: return Fx::FX_TYPE_ROLL;
+        case kMatrixLayerGate: return Fx::FX_TYPE_GATE_LENGTH;
+        case kMatrixLayerPan: return Fx::FX_TYPE_PANNING;
+        case kMatrixLayerReverse: return Fx::FX_TYPE_REVERSE_PLAYBACK;
+        default: return Fx::FX_TYPE_NONE;
+    }
+}
+
 static int16_t matrixRangeFxValue(const Sequencer::strPattern::strTrack::strStep& step,
                                   uint8_t fxType,
                                   int16_t maxVal)
@@ -5784,7 +5859,15 @@ void cPatternEditor::matrixEnter()
     matrixLayer = kMatrixLayerTrig; // P-09: default layer = Trig
     matrixLastTouched = -1;
     matrixShowTitleBar();
+    matrixRefreshActionButtons();
     lightUpPadBoard();
+}
+
+// T-01: Undo / Redo are bound and lit according to matrixMode, so the page follows enter / leave
+void cPatternEditor::matrixRefreshActionButtons()
+{
+    if (fillState == 0 && !mtPopups.isNoteKeyboardPopupActive())
+        refreshActualActionButtonPage();
 }
 
 void cPatternEditor::matrixExit()
@@ -5794,6 +5877,7 @@ void cPatternEditor::matrixExit()
     padsBacklight.clearGlobalPads(1, 1, 0);
     showTitleBarPattern();
     showActualParamOnBar(true);
+    matrixRefreshActionButtons();
     lightUpPadBoard();
 }
 
@@ -5907,8 +5991,7 @@ void cPatternEditor::matrixPadEvent(uint8_t pad, uint8_t state)
 
         trackerPattern.actualStep = stepIdx; // screen cursor follows the touched step
         refreshPattern();
-        if (matrixLayer != kMatrixLayerTrig)
-            matrixShowTitleBar();
+        matrixShowTitleBar();
         matrixLightUp();
         return;
     }
@@ -5938,9 +6021,17 @@ void cPatternEditor::matrixPadEvent(uint8_t pad, uint8_t state)
         }
 
         if (matrixHeldMask == 0)
+        {
             matrixHeldEdited = false;
-        if (matrixLayer != kMatrixLayerTrig)
-            matrixShowTitleBar();
+        }
+        else if (matrixLastTouched == stepIdx)
+        {
+            // the title bar describes a step that is still held
+            uint8_t heldPad = __builtin_ctzll(matrixHeldMask);
+            matrixLastTouched = matrixPage * kMatrixStepsPerPage +
+                                (heldPad / kMatrixCols) * kMatrixStepCols + heldPad % kMatrixCols;
+        }
+        matrixShowTitleBar();
         matrixLightUp();
     }
 }
@@ -5961,7 +6052,9 @@ void cPatternEditor::matrixLayerPad(uint8_t row, uint8_t col)
     matrixLightUp();
 }
 
-// D-22: left = "<pattern> | MATRIX pX [Follow]", right = "Layer : <name> [value of the held step]"
+// D-22: left = "<pattern> | MATRIX pX [Follow]", right = "Layer : <name>"
+// Held step: right = "<layer> : <value> | <other FX>", "FX full : <FX> + <FX>", or on the Trig
+// layer just its FX.
 void cPatternEditor::matrixShowTitleBar()
 {
     if (mtConfig.general.patternInfo != 0)
@@ -6059,11 +6152,44 @@ void cPatternEditor::matrixShowTitleBar()
                 snprintf(value, sizeof(value), " : %d (def)", sequencer.getInstrumentVolume(st->instrument));
         }
     }
-    snprintf(rightTitleBarLabel,
-             sizeof(rightTitleBarLabel),
-             "Layer : %s%s",
-             kMatrixLayerNames[matrixLayer],
-             value);
+
+    char fxList[32] = "";
+    bool fxFull = strcmp(value, " : FX full") == 0;
+    if (matrixHeldMask != 0 && matrixLastTouched >= 0 && matrixLastTouched <= Sequencer::MAXSTEP)
+    {
+        const auto& st = sequencer.getPatternToUI()
+                           ->track[trackerPattern.actualTrack]
+                           .step[matrixLastTouched];
+        // the FX of the layer already shows its value: do not name it twice
+        uint8_t ownType = (value[0] != 0) ? matrixLayerFxType(matrixLayer)
+                                          : (uint8_t)Sequencer::strFxConsts::FX_TYPE_NONE;
+        size_t prefix = 0;
+        if (fxFull)
+            prefix = strlen("FX full : ");
+        else if (matrixLayer != kMatrixLayerTrig)
+            prefix = strlen(kMatrixLayerNames[matrixLayer]) + strlen(value) + strlen(" | ");
+        constexpr size_t kLabelRoom = 36; // native right label limit: 35 characters
+        size_t room = (prefix + 4 < kLabelRoom) ? kLabelRoom - prefix : 4;
+        matrixFxListLabel(fxList, std::min(room, sizeof(fxList)), st, ownType);
+    }
+
+    if (fxFull)
+        snprintf(rightTitleBarLabel, sizeof(rightTitleBarLabel), "FX full : %s", fxList);
+    else if (fxList[0] != 0 && matrixLayer == kMatrixLayerTrig)
+        snprintf(rightTitleBarLabel, sizeof(rightTitleBarLabel), "%s", fxList);
+    else if (fxList[0] != 0)
+        snprintf(rightTitleBarLabel,
+                 sizeof(rightTitleBarLabel),
+                 "%s%s | %s",
+                 kMatrixLayerNames[matrixLayer],
+                 value,
+                 fxList);
+    else
+        snprintf(rightTitleBarLabel,
+                 sizeof(rightTitleBarLabel),
+                 "Layer : %s%s",
+                 kMatrixLayerNames[matrixLayer],
+                 value);
     titleBar->showRightLabel(true);
     titleBar->setRightLabel(rightTitleBarLabel);
 }

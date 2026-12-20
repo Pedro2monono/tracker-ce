@@ -1480,8 +1480,13 @@ void cPatternEditor::showActionButtonPage1Labels()
     else
     {
         display.setControlColors(label[3], display.getTheme().inactiveLabelsColors);
-        display.setControlColors(label[5], display.getTheme().inactiveButtonLabelsColors);
-        display.setControlColors(label[6], display.getTheme().inactiveLabelsColors);
+        // MATRIX PROTOTYPE (T-01): the Matrix writes without Rec, so Undo / Redo stay available
+        display.setControlColors(label[5],
+                                 matrixMode ? display.getTheme().activeButtonLabelsColors
+                                            : display.getTheme().inactiveButtonLabelsColors);
+        display.setControlColors(label[6],
+                                 matrixMode ? display.getTheme().activeLabelsColors
+                                            : display.getTheme().inactiveLabelsColors);
     }
     display.setControlColors(label[7], display.getTheme().moreButtonColors);
 

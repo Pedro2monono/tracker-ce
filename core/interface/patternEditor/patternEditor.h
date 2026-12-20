@@ -405,6 +405,7 @@ class cPatternEditor : public ModuleBase
     int16_t matrixLastTouched = -1;    // last step pad touched (value shown in the title bar)
     char matrixTitleLeft[56];
     void matrixShowTitleBar();
+    void matrixRefreshActionButtons();
     void matrixValueEncoder(int16_t value);
     void matrixChanceEncoder(int16_t value);
     void matrixRollEncoder(int16_t value);
