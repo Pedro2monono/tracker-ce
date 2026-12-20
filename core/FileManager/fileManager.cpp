@@ -13,6 +13,7 @@
 #include "instrumentFileValidation.h"
 
 #include "projectEditor/projectEditor.h"
+#include "patternEditor/patternEditor.h"
 
 __NOINIT(EXTERNAL_RAM) uint8_t externalRamFileManagerSrcBuff[READ_WRITE_BUFOR_SIZE]; // 32768
 __NOINIT(EXTERNAL_RAM) uint8_t externalRamFileManagerBuffL[READ_WRITE_BUFOR_SIZE];   // 32768
@@ -198,6 +199,7 @@ void cFileManager::setWorkspaceSaveSuspended(bool suspended)
 bool cFileManager::openProjectFromWorkspace()
 {
     stopAutosave();
+    patternEditor.forgetTapSounds(); // they belong to the previous project
 
     return workspaceProjectLoad.openProjectFromWorkspace();
 }

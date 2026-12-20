@@ -258,6 +258,23 @@ void cPatternEditor::update()
         }
     }
 
+    // Shift or a popup took the F keys over: the release of a kit key did not reach it
+    if (matrixKitHeld >= 0 && matrixKitHeldKey() < 0)
+    {
+        matrixKitHeld = -1;
+        matrixKitShownTrack = -2; // redraws the F keys below
+        if (matrixMode)
+            matrixShowTitleBar();
+    }
+
+    // the F keys of the Matrix depend on the track (kit on tracks 1 to 4)
+    if (matrixMode && matrixKitShownTrack != (matrixOnKit() ? trackerPattern.actualTrack : -1) &&
+        mtPopups.getStepPopupState() == stepPopupNone &&
+        !buttons->isButtonPressed(interfaceButtonShift))
+    {
+        matrixRefreshActionButtons();
+    }
+
     showPattern(0, buttons->isButtonPressed(interfaceButtonShift));
 
     readPatternState();
@@ -2138,6 +2155,13 @@ void functEncoder(int16_t value)
         // one notch = one line: Shift, often still held here, multiplies the encoder value
         if (value != 0)
             PTE->padModeListMove(value > 0 ? 1 : -1);
+        return;
+    }
+
+    if (PTE->matrixKitHeldKey() >= 0 && PTE->selectedPlace < 0)
+    {
+        if (value != 0)
+            PTE->matrixKitJog(value > 0 ? 1 : -1);
         return;
     }
 
@@ -4320,6 +4344,8 @@ static void functUndoRedo(uint8_t state, bool undo)
         PTE->showLength();
         if (PTE->getPadMode() != cPatternEditor::kPadModeNormal)
             PTE->lightUpPadBoard(); // MATRIX PROTOTYPE: pads show the restored pattern
+        if (PTE->matrixMode)
+            PTE->matrixKitAfterUndo(undo);
         if (PTE->melodicMode != 0)
             PTE->melodicAfterUndo();
     }
@@ -4344,6 +4370,8 @@ static void functUndoRedoOnLeftRight(int8_t dir)
     PTE->showLength();
     if (PTE->getPadMode() != cPatternEditor::kPadModeNormal)
         PTE->lightUpPadBoard(); // MATRIX PROTOTYPE: pads show the restored pattern
+    if (PTE->matrixMode)
+        PTE->matrixKitAfterUndo(dir < 0);
     if (PTE->melodicMode != 0)
         PTE->melodicAfterUndo();
 }
@@ -5453,6 +5481,16 @@ void cPatternEditor::refreshActualActionButtonPage()
         return;
     }
 
+    // Matrix on tracks 1 to 4: the kit replaces the first page, the two others stay native
+    const bool kit = matrixOnKit();
+    matrixKitShownTrack = kit ? trackerPattern.actualTrack : -1;
+    if (kit && actualActionButtonsPage == 0)
+    {
+        setActionButtonMatrixKitFunct();
+        showActionButtonMatrixKitLabels();
+        return;
+    }
+
     switch (actualActionButtonsPage)
     {
         case 0:
@@ -5476,7 +5514,7 @@ void cPatternEditor::refreshActualActionButtonPage()
         default: break;
     }
 
-    if (matrixMode) // F5 = Tap Drum on every page
+    if (matrixMode && !kit) // F5 = Tap Drum on every page
     {
         ip->setButtonObj(interfaceButton4, functMatrixTapDrum);
         display.setControlText(label[4], "Tap Drum");
@@ -6108,6 +6146,12 @@ bool cPatternEditor::padModeArrow(uint8_t direction)
         return true;
     }
 
+    if (matrixKitHeldKey() >= 0)
+    {
+        matrixKitSlice((direction == moveUp || direction == moveLeft) ? -1 : 1);
+        return true;
+    }
+
     if (melodicMode != 0 && mtPopups.getStepPopupState() == stepPopupNone &&
         !buttons->isButtonPressed(interfaceButtonPattern))
     {
@@ -6135,6 +6179,7 @@ void cPatternEditor::matrixEnter()
     matrixHeldEdited = false;
     matrixLayer = kMatrixLayerTrig; // P-09: default layer = Trig
     matrixLastTouched = -1;
+    matrixKitHeld = -1;
     matrixShowTitleBar();
     matrixRefreshActionButtons();
     lightUpPadBoard();
@@ -6145,6 +6190,15 @@ void cPatternEditor::matrixRefreshActionButtons()
 {
     if (fillState == 0 && !mtPopups.isNoteKeyboardPopupActive())
         refreshActualActionButtonPage();
+}
+
+// a sliced sample needs a slot for its Slice FX
+static bool matrixCanWriteSound(const Sequencer::strPattern::strTrack& tr,
+                                const Sequencer::strPattern::strTrack::strStep& step,
+                                const cPatternEditor::RhythmSound& sound)
+{
+    return sound.slice < 0 ||
+           matrixAllocFxSlot(tr, step, Sequencer::strFxConsts::FX_TYPE_SAMPLE_SLICE) >= 0;
 }
 
 static void functMatrixTapDrum(uint8_t state)
@@ -6206,6 +6260,7 @@ void cPatternEditor::matrixExit()
 {
     gamepadAuditionStop();
     matrixMode = false;
+    matrixKitHeld = -1;
     matrixLastPlayheadPad = -1;
     padsBacklight.clearGlobalPads(1, 1, 0);
     showTitleBarPattern();
@@ -6233,6 +6288,10 @@ void cPatternEditor::matrixSetStepOn(Sequencer::strPattern::strTrack::strStep* s
         step->note = matrixStashNote[stepIdx];
         step->instrument = matrixStashInstr[stepIdx];
         matrixStashNote[stepIdx] = Sequencer::STEP_NOTE_EMPTY;
+    }
+    else if (matrixOnKit())
+    {
+        rhythmWriteSound(*step, matrixKitSound(trackerPattern.actualTrack));
     }
     else
     {
@@ -6301,6 +6360,7 @@ void cPatternEditor::matrixPadEvent(uint8_t pad, uint8_t state)
 
     if (state == buttonPress)
     {
+        bool fxFull = false;
         if (!inLength)
             return;
 
@@ -6310,7 +6370,13 @@ void cPatternEditor::matrixPadEvent(uint8_t pad, uint8_t state)
 
         matrixLastTouched = stepIdx;
 
-        if (step->note < 0 && matrixLayer == kMatrixLayerTrig)
+        if (step->note < 0 && matrixLayer == kMatrixLayerTrig && matrixOnKit() &&
+            matrixStashNote[stepIdx] < 0 &&
+            !matrixCanWriteSound(pat->track[track], *step, matrixKitSound(track)))
+        {
+            fxFull = true; // no room for the Slice FX
+        }
+        else if (step->note < 0 && matrixLayer == kMatrixLayerTrig)
         {
             newFileManager.storePatternUndoRevision();
             matrixSetStepOn(step, stepIdx);
@@ -6328,6 +6394,8 @@ void cPatternEditor::matrixPadEvent(uint8_t pad, uint8_t state)
         refreshPattern();
         matrixShowTitleBar();
         matrixLightUp();
+        if (fxFull && mtConfig.general.patternInfo == 0)
+            titleBar->setRightLabel("FX full : no room for the slice");
         return;
     }
 
@@ -6402,6 +6470,11 @@ void cPatternEditor::matrixShowTitleBar()
              matrixPage + 1,
              matrixFollow ? " Follow" : "");
     titleBar->setTitle(matrixTitleLeft);
+    if (matrixKitHeldKey() >= 0)
+    {
+        matrixKitShowSound();
+        return;
+    }
 
     char value[24] = "";
     if (matrixLayer != kMatrixLayerTrig && matrixHeldMask != 0 && matrixLastTouched >= 0 &&
@@ -8502,27 +8575,65 @@ void cPatternEditor::rhythmFillTapTexts()
         bottom[0] = 0;
         if (rhythmNotesFirst)
             continue;
-        if (rhythmIsPerc(sound.instr))
-        {
-            snprintf(top, len, "%s", percElementName(sound.note));
-            snprintf(bottom, len, "PERC");
-        }
-        else if (assigned && slices > 0)
-        {
-            const int slice = sound.slice >= 0 ? sound.slice : sound.note - FIRST_BEAT_SLICE_NOTE;
-            snprintf(top, len, "Slice %d", slice + 1);
-            snprintf(bottom, len, "%.9s", mtProject.instrument[sound.instr].sample.file_name);
-        }
-        else if (assigned && isSampleInstrument(sound.instr))
-        {
-            snprintf(top, len, "%.9s", mtProject.instrument[sound.instr].sample.file_name);
-            snprintf(bottom, len, "%s", mtNotes[sound.note]);
-        }
-        else if (assigned)
-        {
-            snprintf(top, len, "Synth %d", sound.instr - SYNTH_INSTRUMENTS_START_IDX + 1);
-            snprintf(bottom, len, "%s", mtNotes[sound.note]);
-        }
+        if (assigned || rhythmIsPerc(sound.instr))
+            rhythmSoundTexts(sound, top, bottom, len);
+    }
+}
+
+// slice played by a sound of a sliced sample, 0 = first one
+int cPatternEditor::rhythmSoundSlice(const RhythmSound& sound)
+{
+    if (sound.slice >= 0)
+        return sound.slice;
+    const auto& sample = mtProject.instrument[sound.instr];
+    return sample.playMode == playModeBeatSlice ? sound.note - FIRST_BEAT_SLICE_NOTE
+                                                : sample.selectedSlice;
+}
+
+// false = sample not loaded, or synth switched off
+static bool rhythmSoundReady(const cPatternEditor::RhythmSound& sound)
+{
+    if (isSampleInstrument(sound.instr))
+        return mtProject.instrument[sound.instr].isActive;
+#ifdef FEATURE_SYNTH
+    if (isSynthInstrument(sound.instr))
+        return mtProject.values.synthPart[sound.instr - SYNTH_INSTRUMENTS_START_IDX].voiceCount > 0;
+#endif
+    return true; // MIDI
+}
+
+// two lines for the label of an F key
+void cPatternEditor::rhythmSoundTexts(const RhythmSound& sound, char* top, char* bottom, size_t len)
+{
+    if (rhythmIsPerc(sound.instr))
+    {
+        snprintf(top, len, "%s", percElementName(sound.note));
+        snprintf(bottom, len, "PERC");
+    }
+    else if (!rhythmSoundReady(sound))
+    {
+        snprintf(top, len, "No sound");
+        bottom[0] = 0;
+    }
+    else if (rhythmSliceCount(sound.instr) > 0)
+    {
+        snprintf(top, len, "Slice %d", rhythmSoundSlice(sound) + 1);
+        snprintf(bottom, len, "%.9s", mtProject.instrument[sound.instr].sample.file_name);
+    }
+    else if (isSampleInstrument(sound.instr))
+    {
+        snprintf(top, len, "%.9s", mtProject.instrument[sound.instr].sample.file_name);
+        snprintf(bottom, len, "%s", mtNotes[sound.note]);
+    }
+    else if (isSynthInstrument(sound.instr))
+    {
+        snprintf(top, len, "Synth %d", sound.instr - SYNTH_INSTRUMENTS_START_IDX + 1);
+        snprintf(bottom, len, "%s", mtNotes[sound.note]);
+    }
+    else
+    {
+        snprintf(top, len, "MIDI");
+        snprintf(bottom, len, "%s", mtNotes[sound.note]);
     }
 }
 
@@ -8623,30 +8734,42 @@ void cPatternEditor::rhythmShowTap()
     if (mtConfig.general.patternInfo != 0 || rhythmHeldTap < 0)
         return;
     const RhythmSound sound = rhythmTapSound(rhythmHeldTap);
+    char key[4];
+    snprintf(key, sizeof(key), "F%d", rhythmHeldTap + 6);
+    rhythmSoundTitle(sound, key, rightTitleBarLabel, 36);
+    titleBar->setRightLabel(rightTitleBarLabel);
+}
+
+void cPatternEditor::rhythmSoundTitle(const RhythmSound& sound,
+                                      const char* key,
+                                      char* out,
+                                      size_t len)
+{
     const uint8_t slices = rhythmSliceCount(sound.instr);
-    const int button = rhythmHeldTap + 6;
-    char* out = rightTitleBarLabel;
-    const size_t len = 36;
+    const char* name =
+      isSampleInstrument(sound.instr) ? mtProject.instrument[sound.instr].sample.file_name : "";
     if (rhythmIsPerc(sound.instr))
-        snprintf(out, len, "F%d : %s (PERC)", button, percElementName(sound.note));
+        snprintf(out, len, "%s : %s (PERC)", key, percElementName(sound.note));
+    else if (!rhythmSoundReady(sound))
+        snprintf(out, len, "%s : no sound", key);
     else if (slices > 0)
         snprintf(out,
                  len,
-                 "F%d : %.14s - slice %d/%d",
-                 button,
-                 mtProject.instrument[sound.instr].sample.file_name,
-                 (sound.slice >= 0 ? sound.slice : sound.note - FIRST_BEAT_SLICE_NOTE) + 1,
+                 "%s : %.*s - slice %d/%d",
+                 key,
+                 strlen(key) > 3 ? 10 : 14, // the title holds 35 characters
+                 name,
+                 rhythmSoundSlice(sound) + 1,
                  slices);
     else if (isSampleInstrument(sound.instr))
+        snprintf(out, len, "%s : %.20s - %s", key, name, mtNotes[sound.note]);
+    else
         snprintf(out,
                  len,
-                 "F%d : %.20s - %s",
-                 button,
-                 mtProject.instrument[sound.instr].sample.file_name,
+                 "%s : %s - %s",
+                 key,
+                 isSynthInstrument(sound.instr) ? "synth" : "MIDI",
                  mtNotes[sound.note]);
-    else
-        snprintf(out, len, "F%d : synth - %s", button, mtNotes[sound.note]);
-    titleBar->setRightLabel(rightTitleBarLabel);
 }
 
 // plays a sound at stop, without writing it
@@ -9286,4 +9409,444 @@ void cPatternEditor::rhythmLightUp()
                                    p == rhythmPage ? front : dim,
                                    (kMatrixRows - 1) * kMatrixCols + kMatrixStepCols + p);
     }
+}
+
+// ##############################################################################################
+// ###############################       MATRIX : DRUM KIT          #############################
+// ##############################################################################################
+// Tracks 1 to 4 hold one sound each, played by F5 to F8. A key plays the sound and selects its
+// track, so the step pads show its steps. With Rec on and the pattern playing, the hit is written
+// on the nearest step. Key held + jog wheel = sound of the track, + arrows = slice.
+
+static void functMatrixKitMore()
+{
+    for (uint8_t button = interfaceButton1; button <= interfaceButton7; button++)
+    {
+        if (PTE->buttons->isButtonPressed(button))
+            return;
+    }
+    PTE->actualActionButtonsPage = 1;
+    PTE->refreshActualActionButtonPage();
+}
+
+static void functMatrixKitUndo()
+{
+    PTE->matrixKitUndoRedo(true);
+}
+
+static void functMatrixKitRedo()
+{
+    PTE->matrixKitUndoRedo(false);
+}
+
+static void functMatrixKitKey(uint8_t button, uint8_t state)
+{
+    PTE->matrixKitKey(button, state);
+}
+
+void cPatternEditor::setActionButtonMatrixKitFunct()
+{
+    ip->setButtonObj(interfaceButton0, buttonPress, functMatrixKitMore);
+    ip->setButtonObj(interfaceButton1, functChangePatternLength);
+    ip->setButtonObj(interfaceButton2, buttonPress, functMatrixKitUndo);
+    ip->setButtonObj(interfaceButton3, buttonPress, functMatrixKitRedo);
+    ip->setButtonObj(interfaceButton4, functMatrixKitKey);
+    ip->setButtonObj(interfaceButton5, functMatrixKitKey);
+    ip->setButtonObj(interfaceButton6, functMatrixKitKey);
+    ip->setButtonObj(interfaceButton7, functMatrixKitKey);
+}
+
+static bool tapSoundEquals(const cPatternEditor::RhythmSound& a,
+                           const cPatternEditor::RhythmSound& b)
+{
+    return a.instr == b.instr && a.note == b.note && a.slice == b.slice;
+}
+
+static cPatternEditor::RhythmSound tapSoundOfStep(
+  const Sequencer::strPattern::strTrack::strStep& step)
+{
+    cPatternEditor::RhythmSound sound;
+    sound.instr = step.instrument;
+    sound.note = step.note;
+    const int8_t slot = matrixFindFxSlot(step, Sequencer::strFxConsts::FX_TYPE_SAMPLE_SLICE);
+    if (slot >= 0 && isSampleInstrument(step.instrument))
+        sound.slice = step.fx[slot].value;
+    return sound;
+}
+
+// first PERC synth that is on, -1 = none
+static int matrixKitPercInstr()
+{
+#ifdef FEATURE_SYNTH
+    for (int i = 0; i < kSynthInstrumentsCount; i++)
+    {
+        const int instr = SYNTH_INSTRUMENTS_START_IDX + i;
+        if (PTE->rhythmIsPerc(instr) && mtProject.values.synthPart[i].voiceCount > 0)
+            return instr;
+    }
+#endif
+    return -1;
+}
+
+// track of the key held, -1 = none
+int8_t cPatternEditor::matrixKitHeldKey() const
+{
+    if (matrixKitHeld < 0 || !matrixMode ||
+        !buttons->isButtonPressed(interfaceButton4 + matrixKitHeld))
+    {
+        return -1;
+    }
+    return matrixKitHeld;
+}
+
+// Sound of a track: the one chosen, else the one of its first note, else a PERC element.
+// Only the first two are kept, so that a PERC synth switched on later is found.
+cPatternEditor::RhythmSound cPatternEditor::matrixKitSound(uint8_t track)
+{
+    RhythmSound& kept = matrixKitSounds[track];
+    const bool unloaded = kept.instr != 0xFF && isSampleInstrument(kept.instr) &&
+                          !mtProject.instrument[kept.instr].isActive;
+    if (kept.instr != 0xFF && !unloaded)
+        return kept;
+
+    const auto& tr = sequencer.getPatternToUI()->track[track];
+    for (int s = 0; s <= tr.length && s <= Sequencer::MAXSTEP; s++)
+    {
+        if (tr.step[s].note >= 0)
+        {
+            kept = tapSoundOfStep(tr.step[s]);
+            return kept;
+        }
+    }
+
+    kept = {};
+    RhythmSound sound;
+    const int perc = matrixKitPercInstr();
+    if (perc >= 0)
+    {
+        sound.instr = perc;
+        sound.note = kPercElements[track].note; // Kick, Snare, Closed HH, Open HH
+    }
+    else
+    {
+        sound.instr = sequencer.changeInstrumentInSpecificOrder(
+          mtProject.values.lastUsedInstrument, 0, !isSampleTrack(track));
+        sound.note = Sequencer::STEP_NOTE_DEFAULT;
+    }
+    return sound;
+}
+
+void cPatternEditor::forgetTapSounds()
+{
+    for (auto& sound : matrixKitSounds)
+        sound = {};
+    for (auto& change : matrixKitLog)
+        change = {};
+    for (auto& track : rhythmTaps)
+    {
+        for (auto& sound : track)
+            sound = {};
+    }
+    matrixKitHeld = -1;
+}
+
+void cPatternEditor::matrixKitKey(uint8_t button, uint8_t state)
+{
+    if (button < interfaceButton4 || button > interfaceButton7)
+        return;
+    const uint8_t track = button - interfaceButton4;
+
+    if (state != buttonPress)
+    {
+        if (state == buttonRelease && matrixKitHeld == track)
+        {
+            matrixKitHeld = -1;
+            showActionButtonMatrixKitLabels();
+            matrixShowTitleBar();
+        }
+        return;
+    }
+
+    // sound and position first, the screen afterwards
+    const bool write = editMode == 1 || sequencer.isRec();
+    const RhythmSound sound = matrixKitSound(track);
+    gamepadAuditionStop();
+    const int16_t stepIdx = sequencer.tapNote(track, sound.note, sound.instr, write, sound.slice);
+
+    matrixKitHeld = track;
+    matrixKitHitStep = -1;
+    matrixKitEdited = false;
+    matrixKitPattern = mtProject.values.actualPattern;
+
+    if (track != trackerPattern.actualTrack)
+    {
+        matrixHeldMask = 0; // the pads held belong to the other track
+        matrixCreatedMask = 0;
+        matrixHeldEdited = false;
+        matrixLastTouched = -1;
+        trackerPattern.actualTrack = track;
+    }
+    trackerPattern.selectState = 1;
+    trackerPattern.selectColumn = 0;
+    isSelectingNow = 0;
+    focusOnActual();
+
+    if (stepIdx < 0)
+        rhythmAudition(sound); // stopped: only heard
+
+    matrixValidateStash();
+    bool taken = false;
+    auto& tr = sequencer.getPatternToUI()->track[track];
+    if (write && stepIdx >= 0 && stepIdx <= tr.length && stepIdx <= Sequencer::MAXSTEP)
+    {
+        auto& step = tr.step[stepIdx];
+        if (step.note >= 0)
+        {
+            taken = !tapSoundEquals(tapSoundOfStep(step), sound); // a take adds to the track
+        }
+        else if (matrixCanWriteSound(tr, step, sound))
+        {
+            rhythmOpenTake(); // one revision for the whole take, on the four tracks
+            matrixKitHitBackup = step;
+            matrixKitHitStep = stepIdx;
+            rhythmWriteSound(step, sound);
+            matrixStashNote[stepIdx] = Sequencer::STEP_NOTE_EMPTY;
+            newFileManager.setActualPatternStructChanged();
+        }
+    }
+
+    matrixKitShownTrack = track;
+    refreshPattern();
+    showActionButtonMatrixKitLabels();
+    matrixShowTitleBar();
+    matrixLightUp();
+    if (taken && mtConfig.general.patternInfo == 0)
+    {
+        const auto& step = tr.step[stepIdx];
+        snprintf(rightTitleBarLabel,
+                 sizeof(rightTitleBarLabel),
+                 "Step %d is taken : %s",
+                 stepIdx + 1,
+                 rhythmIsPerc(step.instrument) ? percElementName(step.note) : mtNotes[step.note]);
+        titleBar->setRightLabel(rightTitleBarLabel);
+    }
+}
+
+// jog wheel: the PERC elements, then the loaded samples, in one list that loops
+void cPatternEditor::matrixKitJog(int8_t direction)
+{
+    const RhythmSound current = matrixKitSound(matrixKitHeld);
+    const bool onPerc = rhythmIsPerc(current.instr);
+    const int perc = onPerc ? current.instr : matrixKitPercInstr();
+    const int total = kPercElementsCount + kSampleInstrumentsCount;
+
+    int pos = (direction > 0) ? total - 1 : 0; // a sound out of the list: its first or last entry
+    if (onPerc)
+    {
+        pos = 0;
+        while (pos < kPercElementsCount - 1 &&
+               strcmp(kPercElements[pos].name, percElementName(current.note)) != 0)
+        {
+            pos++; // the tom is the last one
+        }
+    }
+    else if (isSampleInstrument(current.instr))
+    {
+        pos = kPercElementsCount + current.instr;
+    }
+
+    for (int i = 0; i < total; i++)
+    {
+        pos = (pos + total + direction) % total;
+        RhythmSound sound;
+        if (pos < kPercElementsCount)
+        {
+            if (perc < 0)
+                continue;
+            sound.instr = perc;
+            sound.note = kPercElements[pos].note;
+        }
+        else
+        {
+            sound.instr = pos - kPercElementsCount;
+            if (!rhythmCanPlay(sound.instr))
+                continue;
+            const uint8_t slices = rhythmSliceCount(sound.instr);
+            if (slices > 0)
+            {
+                // starts on the slice selected in the sample editor
+                const auto& sample = mtProject.instrument[sound.instr];
+                const uint8_t slice = std::min<uint8_t>(sample.selectedSlice, slices - 1);
+                if (sample.playMode == playModeBeatSlice)
+                    sound.note = FIRST_BEAT_SLICE_NOTE + slice;
+                else
+                    sound.slice = slice;
+            }
+        }
+        matrixKitSetSound(sound);
+        return;
+    }
+
+    if (mtConfig.general.patternInfo == 0)
+        titleBar->setRightLabel("No PERC synth, no sample loaded");
+}
+
+// arrows: slice of a sliced sample
+void cPatternEditor::matrixKitSlice(int8_t direction)
+{
+    RhythmSound sound = matrixKitSound(matrixKitHeld);
+    const int slices = rhythmSliceCount(sound.instr);
+    if (slices == 0)
+        return;
+    const int slice =
+      (clamp<int>(rhythmSoundSlice(sound), 0, slices - 1) + slices + direction) % slices;
+    if (mtProject.instrument[sound.instr].playMode == playModeBeatSlice)
+        sound.note = FIRST_BEAT_SLICE_NOTE + slice;
+    else
+        sound.slice = slice;
+    matrixKitSetSound(sound);
+}
+
+// New sound of the track of the held key. The steps that had the old one follow, the others stay.
+// The hit written by this press is removed: the key was held to choose, not to play.
+void cPatternEditor::matrixKitSetSound(const RhythmSound& sound)
+{
+    const uint8_t track = matrixKitHeld;
+    auto& tr = sequencer.getPatternToUI()->track[track];
+    const int last = std::min<int>(tr.length, Sequencer::MAXSTEP);
+
+    if (matrixKitPattern != mtProject.values.actualPattern) // the song went on to another pattern
+    {
+        matrixKitPattern = mtProject.values.actualPattern;
+        matrixKitEdited = false;
+        matrixKitHitStep = -1;
+    }
+
+    if (!matrixKitEdited)
+    {
+        matrixKitEdited = true;
+        if (matrixKitHitStep >= 0)
+        {
+            tr.step[matrixKitHitStep] = matrixKitHitBackup;
+            matrixKitHitStep = -1;
+            newFileManager.setActualPatternStructChanged();
+        }
+
+        matrixKitBefore = matrixKitSound(track);
+        matrixKitMask[0] = matrixKitMask[1] = 0;
+        int firstStep = -1;
+        for (int s = 0; s <= last; s++)
+        {
+            if (tr.step[s].note < 0 || !tapSoundEquals(tapSoundOfStep(tr.step[s]), matrixKitBefore))
+                continue;
+            matrixKitMask[s / 64] |= 1ULL << (s % 64);
+            if (firstStep < 0)
+                firstStep = s;
+        }
+
+        // the steps switched off come back with the new sound
+        matrixValidateStash();
+        for (int s = 0; s <= Sequencer::MAXSTEP; s++)
+        {
+            if (matrixStashNote[s] == matrixKitBefore.note &&
+                matrixStashInstr[s] == matrixKitBefore.instr)
+                matrixStashNote[s] = Sequencer::STEP_NOTE_EMPTY;
+        }
+
+        rhythmTakeOpen = false;
+        if (firstStep >= 0)
+        {
+            newFileManager.storePatternUndoRevision(); // one per hold
+            MatrixKitChange& change = matrixKitLog[matrixKitLogPos];
+            change.track = track;
+            change.pattern = matrixKitPattern;
+            change.step = firstStep;
+            change.before = matrixKitBefore;
+            matrixKitLogPos = (matrixKitLogPos + 1) % kMatrixKitLogSize;
+        }
+    }
+
+    int written = 0;
+    int kept = 0;
+    for (int s = 0; s <= last; s++)
+    {
+        if (!(matrixKitMask[s / 64] & (1ULL << (s % 64))))
+            continue;
+        auto& step = tr.step[s];
+        const bool room = matrixCanWriteSound(tr, step, sound);
+        rhythmWriteSound(step, room ? sound : matrixKitBefore);
+        kept += room ? 0 : 1;
+        written++;
+    }
+
+    matrixKitSounds[track] = sound;
+    if (written > 0)
+    {
+        matrixKitLog[(matrixKitLogPos + kMatrixKitLogSize - 1) % kMatrixKitLogSize].after = sound;
+        newFileManager.setActualPatternStructChanged();
+    }
+
+    if (sequencer.tapNote(track, sound.note, sound.instr, false, sound.slice) < 0)
+        rhythmAudition(sound);
+
+    refreshPattern();
+    showActionButtonMatrixKitLabels();
+    matrixShowTitleBar();
+    matrixLightUp();
+    if (kept > 0 && mtConfig.general.patternInfo == 0)
+    {
+        snprintf(rightTitleBarLabel,
+                 sizeof(rightTitleBarLabel),
+                 "FX full : %d step%s unchanged",
+                 kept,
+                 kept > 1 ? "s" : "");
+        titleBar->setRightLabel(rightTitleBarLabel);
+    }
+}
+
+void cPatternEditor::matrixKitUndoRedo(bool undo)
+{
+    if (undo)
+        newFileManager.undoPattern();
+    else
+        newFileManager.redoPattern();
+    focusOnActual();
+    refreshPattern();
+    showPattern();
+    showLength();
+    matrixKitAfterUndo(undo);
+    lightUpPadBoard();
+}
+
+// The notes were restored: the sounds of the kit follow them, change after change
+void cPatternEditor::matrixKitAfterUndo(bool undo)
+{
+    rhythmTakeOpen = false;
+    matrixKitEdited = false;
+    matrixKitHitStep = -1;
+    for (int i = 0; i < kMatrixKitLogSize; i++)
+    {
+        const int idx = undo ? matrixKitLogPos + kMatrixKitLogSize - 1 - i : matrixKitLogPos + i;
+        const MatrixKitChange& change = matrixKitLog[idx % kMatrixKitLogSize];
+        if (change.track >= kMatrixKitTracks || change.pattern != mtProject.values.actualPattern)
+            continue;
+        const auto& step = sequencer.getPatternToUI()->track[change.track].step[change.step];
+        const RhythmSound& from = undo ? change.after : change.before;
+        const RhythmSound& to = undo ? change.before : change.after;
+        RhythmSound& kept = matrixKitSounds[change.track];
+        if (step.note >= 0 && tapSoundEquals(kept, from) && tapSoundEquals(tapSoundOfStep(step), to))
+            kept = to;
+    }
+    matrixRefreshActionButtons();
+    matrixShowTitleBar();
+}
+
+// title while a key is held: "Track 2 : Snare (PERC)"
+void cPatternEditor::matrixKitShowSound()
+{
+    char key[10];
+    snprintf(key, sizeof(key), "Track %d", matrixKitHeld + 1);
+    rhythmSoundTitle(matrixKitSound(matrixKitHeld), key, rightTitleBarLabel, 36);
+    titleBar->showRightLabel(true);
+    titleBar->setRightLabel(rightTitleBarLabel);
 }

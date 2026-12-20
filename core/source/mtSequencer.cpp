@@ -281,9 +281,9 @@ AUDIO_CORE_RAM void Sequencer::play_microStep(int row)
                (uint8_t*)&patternRow.step[playerRow.actual_pos],
                sizeof(strPattern::strTrack::strStep));
 
-        if (tapSkipStep >= 0 && row == tapSkipTrack)
+        if (tapSkipStep[row] > 0)
         {
-            if (playerRow.actual_pos == tapSkipStep)
+            if (playerRow.actual_pos == tapSkipStep[row] - 1)
             {
                 // the tap already played it
                 stepToSend.note = STEP_NOTE_EMPTY;
@@ -291,7 +291,7 @@ AUDIO_CORE_RAM void Sequencer::play_microStep(int row)
                 stepToSend.fx[1].type = fx.FX_TYPE_NONE;
                 stepToSend.micromove = -1;
             }
-            tapSkipStep = -1; // valid for the next step only
+            tapSkipStep[row] = 0; // valid for the next step only
         }
 
         if (isCustomPlayMode(row))
@@ -1699,7 +1699,8 @@ void Sequencer::stop(StopContext context)
 {
     LOG("sequencer stop");
 
-    tapSkipStep = -1;
+    for (auto& skip : tapSkipStep)
+        skip = 0;
 
     songTimer.stop();
     stopAllOpenNotes();
@@ -2876,8 +2877,7 @@ int16_t Sequencer::tapNote(
     }
     if (willWrite && (destStep != currentStep || stepNotFiredYet))
     {
-        tapSkipTrack = track;
-        tapSkipStep = destStep;
+        tapSkipStep[track] = destStep + 1;
     }
 
     if (isTrackEngineMuted(track))

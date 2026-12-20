@@ -348,7 +348,7 @@ void cPatternEditor::showPattern(uint8_t forceShow, uint8_t shiftPressed)
         return;
     if (actualActionButtonsPage != 0)
         return;
-    if (melodicMode == kPadModeRhythm) // F1 shows the order of the passes
+    if (melodicMode == kPadModeRhythm || matrixOnKit()) // F1 = order of the passes, or More
         return;
 
     patternToShow = mtProject.values.actualPattern;
@@ -431,7 +431,7 @@ void cPatternEditor::showStep()
     if (actualActionButtonsPage != 0)
         return;
 
-    if (melodicMode == kPadModeRhythm) // F3 = Undo
+    if (melodicMode == kPadModeRhythm || matrixOnKit()) // F3 = Undo
         return;
     if (melodicMode == kPadModeGamepad) // F3 = Preview
     {
@@ -1624,6 +1624,51 @@ void cPatternEditor::showActionButtonRhythmLabels()
         for (uint8_t i = 0; i < kRhythmTaps; i++)
             display.setControlText2(label[5 + i], rhythmTapText[i][1]);
     }
+    showLength(1);
+
+    for (uint8_t i = 0; i < 8; i++)
+        display.refreshControl(label[i]);
+    display.synchronizeRefresh();
+}
+
+// Matrix on tracks 1 to 4: F1 more, F2 length, F3 undo, F4 redo, F5 to F8 the sound of each track.
+// The selected track is highlighted.
+void cPatternEditor::showActionButtonMatrixKitLabels()
+{
+    const char* texts[4] = { "More", "Length", "Undo", "Redo" };
+    const int8_t held = matrixKitHeldKey();
+    for (uint8_t i = 0; i < 8; i++)
+    {
+        const bool sound = i >= 4;
+        const uint8_t track = i - 4;
+        const bool dots = i == 0; // dots of the pages
+        if (sound)
+            rhythmSoundTexts(matrixKitSound(track),
+                             matrixKitText[track][0],
+                             matrixKitText[track][1],
+                             sizeof(matrixKitText[track][0]));
+        display.setControlText(label[i], sound ? matrixKitText[track][0] : texts[i]);
+        display.setControlText2(label[i], sound ? matrixKitText[track][1] : "");
+        const auto& theme = display.getTheme();
+        display.setControlColors(label[i],
+                                 dots ? theme.moreButtonColors
+                                 : !sound || track != trackerPattern.actualTrack
+                                   ? theme.activeLabelsColors
+                                   : theme.activeButtonLabelsColors);
+        if (sound && held == track)
+            display.setControlColors(label[i], theme.inactiveLabelsColors);
+        display.setControlData(label[i],
+                               dots ? &labelDataMore : (i == 1 ? &labelDataGreen : &labelDataRed));
+        display.setControlValue(label[i], i < 2 ? 1 : 0);
+        display.setControlStyle(
+          label[i],
+          controlStyleCenterX | controlStyleCenterY | controlStyleFont3 | controlStyleShow |
+            (dots ? controlStyleSpecialFx2
+                  : (theme.patternEditorBottomButtonsLines ? controlStyleSpecialFx : 0)));
+        display.setControlStyle2(label[i],
+                                 controlStyleCenterX | controlStyleCenterY | controlStyleFont2);
+    }
+    labelDataMore.dotIndicator.current = 0;
     showLength(1);
 
     for (uint8_t i = 0; i < 8; i++)

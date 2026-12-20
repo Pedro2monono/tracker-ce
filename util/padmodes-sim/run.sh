@@ -9,7 +9,7 @@ for f in interface/patternEditor/fPatternEdit interface/patternEditor/gPatternEd
   g++ $FL $DEF $INC -S $f.cpp -o "$OUT/x.s" && sed -i 's/^\s*cpsi[de] i.*$/\tnop/I' "$OUT/x.s" && as "$OUT/x.s" -o "$OUT/$(basename $f).o" || exit 1
 done
 R=0
-for t in base usage; do
+for t in base usage kit; do
   cp "$HERE/tests_$t.inc" "$OUT/tests.inc"; rm -f "$OUT/sim.o" "$OUT/stub.o"
   g++ $FL $DEF $INC -I"$OUT" -iquote "$OUT" -c "$HERE/sim.cpp" -o "$OUT/sim.o" || exit 1
   (cd "$OUT" && python3 "$HERE/mkstub.py" && as stub.s -o stub.o && g++ -no-pie -Wl,--allow-multiple-definition sim.o $(ls *.o | grep -v ^sim.o) -o sim && ./sim) || R=1

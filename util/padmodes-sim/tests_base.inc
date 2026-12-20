@@ -63,7 +63,8 @@ int main(){
  sequencer.stop(); ui(); sequencer.playPattern(); pd(PAD(2,9)); for(int q=0;q<6;q++){ticks(48);ui();} pu(PAD(2,9)); CK(st(0).note==-1&&st(4).note==-1&&st(8).note>=0); sequencer.stop(); ui();
  pt(PAD(1,2)); CK(st(1).note>=0); pt(PAD(1,2)); CK(st(1).note==-1); tap(interfaceButton0);
  // ---- matrix tap drum
- wipe(); mode(1); dump("matrix"); CK(L1[5]=="Tap Drum"); pt(PAD(1,1)); CK(st(0).note>=0); pt(PAD(1,1)); CK(st(0).note==-1); 
+ PTE->trackerPattern.actualTrack=4; wipe(); mode(1); dump("matrix"); CK(L1[5]=="Tap Drum"); // track 5: no kit
+ pt(PAD(1,1)); CK(st(0).note>=0); pt(PAD(1,1)); CK(st(0).note==-1); 
  ui(300);sequencer.stop(); sequencer.playPattern(); ticks(60); ev.clear(); tap(interfaceButton4); CK(count("ON")+count("SMP")==1); k=0; for(int s=0;s<32;s++)k+=st(s).note>=0; CK(k==0); PTE->editMode=1; PTE->refreshEditState(); CK(L1[5]=="Tap Drum"); ticks(35); ev.clear(); tap(interfaceButton4); ticks(60); CK(count("ON")+count("SMP")==1); k=0; for(int s=0;s<32;s++)k+=st(s).note>=0; CK(k==1); sequencer.stop(); PTE->editMode=0; PTE->refreshEditState(); ui();
- mode(0); dump("retour"); CK(L1[1]=="Pattern");
+ PTE->trackerPattern.actualTrack=2; mode(0); dump("retour"); CK(L1[1]=="Pattern");
  printf("\n%d controles OK, %d echecs\n",oks,fails); return fails; }

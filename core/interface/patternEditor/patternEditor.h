@@ -603,6 +603,50 @@ class cPatternEditor : public ModuleBase
     void matrixShowTitleBar();
     void matrixRefreshActionButtons();
     void matrixTapDrum(uint8_t state); // F5
+
+    // Drum kit of the Matrix: tracks 1 to 4, one sound per track, on F5 to F8
+    static constexpr uint8_t kMatrixKitTracks = 4;
+    static constexpr uint8_t kMatrixKitLogSize = 8;
+    struct MatrixKitChange // a change of sound, so that Undo / Redo also restores the kit
+    {
+        uint8_t track = 0xFF; // 0xFF = free entry
+        uint8_t pattern = 0;
+        uint8_t step = 0; // one of the steps that took the new sound
+        RhythmSound before;
+        RhythmSound after;
+    };
+    RhythmSound matrixKitSounds[kMatrixKitTracks]; // read from the notes or chosen, for the session
+    MatrixKitChange matrixKitLog[kMatrixKitLogSize];
+    uint8_t matrixKitLogPos = 0; // next entry to write
+    char matrixKitText[kMatrixKitTracks][2][12] = {};
+    int8_t matrixKitHeld = -1;         // track of the key held
+    int16_t matrixKitHitStep = -1;     // step written by the held key
+    Sequencer::strPattern::strTrack::strStep matrixKitHitBackup; // its content before
+    bool matrixKitEdited = false;      // the sound was changed while the key is held
+    uint16_t matrixKitPattern = 0;     // pattern of the gesture
+    uint64_t matrixKitMask[2] = {};    // steps that follow the change of sound
+    RhythmSound matrixKitBefore;       // sound at the start of the gesture
+    int8_t matrixKitShownTrack = -1;   // track of the F keys on screen, -1 = not the kit
+    bool matrixOnKit() const
+    {
+        return matrixMode && trackerPattern.actualTrack >= 0 &&
+               trackerPattern.actualTrack < kMatrixKitTracks;
+    }
+    int8_t matrixKitHeldKey() const;
+    RhythmSound matrixKitSound(uint8_t track);
+    void matrixKitKey(uint8_t button, uint8_t state);
+    void matrixKitJog(int8_t direction);
+    void matrixKitSlice(int8_t direction);
+    void matrixKitSetSound(const RhythmSound& sound);
+    void matrixKitUndoRedo(bool undo);
+    void matrixKitAfterUndo(bool undo);
+    void matrixKitShowSound();
+    void setActionButtonMatrixKitFunct();
+    void showActionButtonMatrixKitLabels();
+    void forgetTapSounds(); // another project is opened
+    int rhythmSoundSlice(const RhythmSound& sound);
+    void rhythmSoundTexts(const RhythmSound& sound, char* top, char* bottom, size_t len);
+    void rhythmSoundTitle(const RhythmSound& sound, const char* key, char* out, size_t len);
     void matrixValueEncoder(int16_t value);
     void matrixChanceEncoder(int16_t value);
     void matrixRollEncoder(int16_t value);

@@ -1037,8 +1037,8 @@ class Sequencer
     uint8_t recMicrotiming();
     uint8_t recVelocity();
     uint8_t getDestRecordingStep(uint8_t track, bool quantize, bool noteOff = false);
-    volatile int16_t tapSkipStep = -1; // step not to fire on its next pass, -1 = none
-    volatile uint8_t tapSkipTrack = 0;
+    // step + 1 not to fire on its next pass, 0 = none. One per track: two taps can be played together.
+    volatile int16_t tapSkipStep[kAllTracks] = {};
 
     uint8_t getNextArpNote(strPlayer::strPlayerTrack* playerRow);
 
