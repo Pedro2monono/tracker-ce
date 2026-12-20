@@ -503,6 +503,9 @@ class cPatternEditor : public ModuleBase
     void rhythmPitchKey(uint8_t pad, int8_t note);
     void rhythmBack();
     void rhythmSelectNote(int8_t direction);
+    void rhythmSelectStep(int16_t stepIdx);
+    int16_t rhythmWindowStart();
+    int rhythmNoteForPad(uint8_t row, uint8_t col) const;
     void rhythmErasePassed();
     void rhythmOpenTake();
     int8_t rhythmNextNote(bool consume);
