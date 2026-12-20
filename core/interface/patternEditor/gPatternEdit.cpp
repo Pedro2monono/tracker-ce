@@ -1123,7 +1123,8 @@ void cPatternEditor::refreshFillStep()
 // The list takes the place of the native instrument list (right side of the screen) and borrows
 // the "Fill type" control, because the number of display controls is limited.
 static const char* const kPadModeNames[cPatternEditor::kPadModeCount] = { "Normal tracker",
-                                                                          "Matrix" };
+                                                                          "Matrix",
+                                                                          "Gamepad" };
 
 void cPatternEditor::showPadModeListControl()
 {
@@ -1515,12 +1516,13 @@ void cPatternEditor::showActionButtonPage1Labels()
     else
     {
         display.setControlColors(label[3], display.getTheme().inactiveLabelsColors);
-        // MATRIX PROTOTYPE (T-01): the Matrix writes without Rec, so Undo / Redo stay available
+        // T-01: the pad modes write without Rec, so Undo / Redo stay available
+        const bool padMode = getPadMode() != kPadModeNormal;
         display.setControlColors(label[5],
-                                 matrixMode ? display.getTheme().activeButtonLabelsColors
+                                 padMode ? display.getTheme().activeButtonLabelsColors
                                             : display.getTheme().inactiveButtonLabelsColors);
         display.setControlColors(label[6],
-                                 matrixMode ? display.getTheme().activeLabelsColors
+                                 padMode ? display.getTheme().activeLabelsColors
                                             : display.getTheme().inactiveLabelsColors);
     }
     display.setControlColors(label[7], display.getTheme().moreButtonColors);
@@ -1720,6 +1722,8 @@ void cPatternEditor::showTitleBarPattern()
 
     if (matrixMode) // MATRIX PROTOTYPE (D-22): cTitlePattern is the base of the matrix title
         matrixShowTitleBar();
+    else if (gamepadMode)
+        gamepadShowTitleBar();
     else
         titleBar->setTitle(cTitlePattern);
 }
@@ -1734,6 +1738,11 @@ void cPatternEditor::showActualParamOnBar(bool forceShow)
     if (matrixMode) // MATRIX PROTOTYPE (D-22)
     {
         matrixShowTitleBar();
+        return;
+    }
+    if (gamepadMode)
+    {
+        gamepadShowTitleBar();
         return;
     }
 

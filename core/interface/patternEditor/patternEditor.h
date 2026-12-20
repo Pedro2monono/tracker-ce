@@ -405,13 +405,17 @@ class cPatternEditor : public ModuleBase
     {
         kPadModeNormal = 0,
         kPadModeMatrix,
+        kPadModeGamepad,
         kPadModeCount
     };
     bool padModeListOpen = false;
     uint8_t padModeListPos = 0;
     uint8_t padModeLast = kPadModeMatrix; // last mode used, for the session
     strList padModeList = {};
-    uint8_t getPadMode() const { return matrixMode ? kPadModeMatrix : kPadModeNormal; }
+    uint8_t getPadMode() const
+    {
+        return matrixMode ? kPadModeMatrix : (gamepadMode ? kPadModeGamepad : kPadModeNormal);
+    }
     void padModeListShow();
     void padModeListHide();
     void padModeListMove(int16_t value);
@@ -419,6 +423,41 @@ class cPatternEditor : public ModuleBase
     bool padModeArrow(uint8_t direction);
     void showPadModeListControl();
     void hidePadModeListControl();
+
+    // Gamepad mode: the cursor is trackerPattern.actualStep, on the selected track
+    bool gamepadMode = false;
+    int8_t gamepadNote = 60;          // next note to place
+    uint8_t gamepadInstr = 0;         // instrument of the next note to place
+    bool gamepadPitchGroup = false;   // successive pitch moves on a step share one undo revision
+    int8_t gamepadHeldChordPad = -1;  // chord pad held: the encoder browses all the chords
+    uint8_t gamepadHeldChord = 0;
+    int16_t gamepadLastPlayStep = -1;
+    enum GamepadMessage : uint8_t
+    {
+        kGamepadNoMessage = 0,
+        kGamepadFxFull,
+        kGamepadNoChord
+    };
+    uint8_t gamepadMessage = kGamepadNoMessage; // shown in the title bar until the next action
+    bool gamepadAuditionOn = false;
+    elapsedMillis gamepadAuditionTimer;
+    void gamepadEnter();
+    void gamepadExit();
+    void gamepadPadEvent(uint8_t pad, uint8_t state);
+    void gamepadEncoder(int16_t value);
+    void gamepadGoTo(int16_t stepIdx);
+    void gamepadMove(int8_t delta);
+    void gamepadPitch(int8_t delta);
+    void gamepadToggleNote();
+    void gamepadSetChord(uint8_t chord, bool newRevision);
+    bool gamepadStopPreview();
+    void gamepadPreview(uint8_t track, uint16_t stepIdx);
+    void gamepadAudition();
+    void gamepadAuditionStop();
+    void gamepadAfterEdit();
+    void gamepadLightUp();
+    void gamepadShowTitleBar();
+    uint8_t gamepadInstrForTrack();
     void matrixPadEvent(uint8_t pad, uint8_t state);
     void matrixLightUp();
     uint8_t matrixLayer = 0;           // 0..11 = Trig, Vel, Micro, Chance, Roll, Gate, Pan, Rev, LP, Delay, Reverb, CC A
