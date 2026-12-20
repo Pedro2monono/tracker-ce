@@ -1130,6 +1130,14 @@ AUDIO_CORE_RAM void audioEngine::beginSynthStepFx()
     }
 }
 
+bool audioEngine::isPercSynth(uint8_t synthIdx)
+{
+    if (synthIdx >= kSynthParts)
+        return false;
+    return TrackerImpl::getInstance()->getSynth().getInstrumentTypeName(
+             mtProject.values.synthPart[synthIdx].synthType) == "PERC";
+}
+
 void audioEngine::seqSynthStepFx(uint8_t synthIdx, int16_t gatePercent, int16_t cutoffPercent)
 {
     assert(synthIdx < kSynthParts);

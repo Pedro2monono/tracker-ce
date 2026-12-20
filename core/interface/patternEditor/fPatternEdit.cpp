@@ -1213,6 +1213,8 @@ void cPatternEditor::cancelPopups()
                 popup_type == stepPopupOnlySynthAndMidiInstr)
             {
                 gamepadInstr = mtProject.values.lastUsedInstrument;
+                if (melodicMode == kPadModeRhythm)
+                    matrixRefreshActionButtons(); // the taps depend on the instrument
             }
             lightUpPadBoard();
         }
@@ -3294,6 +3296,9 @@ static void functDeleteBackspace(uint8_t state)
         return; // w fill wylaczony
     }
 
+    if (PTE->melodicMode == cPatternEditor::kPadModeRhythm && PTE->rhythmEraseKey(state))
+        return;
+
     if (state == buttonPress || state == buttonHold)
     {
         const bool padMode = PTE->getPadMode() != cPatternEditor::kPadModeNormal;
@@ -5370,21 +5375,28 @@ void cPatternEditor::setActionButtonPage1Funct()
 
     ip->setButtonObj(interfaceButton0, functChangePattern);
     ip->setButtonObj(interfaceButton1, functChangePatternLength);
+    const bool gamepad = melodicMode == kPadModeGamepad;
     if (melodicMode == kPadModeAlpha)
         ip->setButtonObj(interfaceButton2, buttonPress, functAlphaKeyboard);
+    else if (gamepad) // no step jump nor Fill in this mode, Preview takes F3
+        ip->setButtonObj(interfaceButton2, buttonPress, functPreview);
     else
         ip->setButtonObj(interfaceButton2, functChangePatternEditStep);
 
     if (editMode)
     {
-        ip->setButtonObj(interfaceButton3, buttonPress, functFill);
-        ip->setButtonObj(interfaceButton4, buttonPress, functPreview);
+        if (!gamepad)
+        {
+            ip->setButtonObj(interfaceButton3, buttonPress, functFill);
+            ip->setButtonObj(interfaceButton4, buttonPress, functPreview);
+        }
         ip->setButtonObj(interfaceButton5, functUndo);
         ip->setButtonObj(interfaceButton6, functRedo);
     }
     else
     {
-        ip->setButtonObj(interfaceButton4, buttonPress, functPreview);
+        if (!gamepad)
+            ip->setButtonObj(interfaceButton4, buttonPress, functPreview);
         if (getPadMode() != kPadModeNormal) // T-01: the pad modes write without Rec
         {
             ip->setButtonObj(interfaceButton5, functUndo);
@@ -7341,10 +7353,10 @@ enum GamepadFunction : uint8_t
 };
 
 static constexpr uint8_t kGamepadFunctions[kMatrixRows][4] = {
-    { gpChord + 5, gpUp, gpChord + 4, gpOctaveUp },           // major, up, minor, octave +
-    { gpLeft, gpCenter, gpRight, gpOctaveDown },              //
+    { gpChord + 5, gpUp, gpChord + 4, gpChord + 1 },          // major, up, minor, sus2
+    { gpLeft, gpCenter, gpRight, gpChord + 7 },               // sus4
     { gpChord + 23, gpDown, gpChord + 20, gpChord + 24 },     // 7, down, minor 7, major 7
-    { gpChord + 1, gpChord + 7, gpChord + 3, gpChord + 6 },   // sus2, sus4, diminished, augmented
+    { gpOctaveDown, gpOctaveUp, gpChord + 3, gpChord + 6 },   // octaves, diminished, augmented
 };
 
 static const char* gamepadChordName(uint8_t chord)
@@ -7373,7 +7385,7 @@ static bool gamepadInstrPlaysChords(uint8_t instr)
     return isSynthInstrument(instr) || isMidiInstrument(instr);
 }
 
-// removes a note and its chord, keeps the rest of the step
+// removes a note and its chord (its slice, too, in Rhythm First), keeps the rest of the step
 static void melodicClearNote(Sequencer::strPattern::strTrack::strStep& step)
 {
     step.note = Sequencer::STEP_NOTE_EMPTY;
@@ -7383,6 +7395,9 @@ static void melodicClearNote(Sequencer::strPattern::strTrack::strStep& step)
         step.fx[slot].type = Sequencer::strFxConsts::FX_TYPE_NONE;
         step.fx[slot].value = 0;
     }
+    slot = matrixFindFxSlot(step, Sequencer::strFxConsts::FX_TYPE_SAMPLE_SLICE);
+    if (slot >= 0 && PTE->melodicMode == cPatternEditor::kPadModeRhythm)
+        step.fx[slot] = { 0, 0 };
 }
 
 // chord of a step, 0 = none
@@ -7857,7 +7872,11 @@ void cPatternEditor::melodicEncoder(int16_t value)
         case kPadModeGamepad: gamepadEncoder(value); break;
         case kPadModeAlpha:
         case kPadModeRhythm:
-            if (value != 0)
+            if (value == 0)
+                break;
+            if (melodicMode == kPadModeRhythm && rhythmHeldTap >= 0 && !rhythmNotesFirst)
+                rhythmTapJog(value > 0 ? 1 : -1);
+            else
                 melodicStepMove(value > 0 ? 1 : -1);
             break;
         default: break;
@@ -7876,6 +7895,12 @@ void cPatternEditor::melodicArrow(uint8_t direction)
             case moveDown: gamepadPitch(-1); break;
             default: break;
         }
+        return;
+    }
+
+    if (melodicMode == kPadModeRhythm && rhythmHeldTap >= 0 && !rhythmNotesFirst)
+    {
+        rhythmTapInstrument((direction == moveUp || direction == moveLeft) ? -1 : 1);
         return;
     }
 
@@ -7980,6 +8005,8 @@ void cPatternEditor::melodicReleaseHeld()
     gamepadHeldChordPad = -1;
     alphaHeldGap = 0;
     rhythmErasing = false;
+    rhythmHeldTap = -1;
+    rhythmHeldStep = -1;
     if (keyboardHeldPad >= 0)
         keyboardNoteOff(keyboardHeldPad);
 }
@@ -8316,17 +8343,13 @@ void cPatternEditor::alphaLightUp()
 enum RhythmFunction : uint8_t
 {
     rfNone = 0,
-    rfErase,
-    rfPass,
-    rfBack,
-    rfOctaveDown,
-    rfOctaveUp
+    rfErase
 };
 
 static constexpr uint8_t kRhythmFunctions[kMatrixRows - 1][4] = {
     { rfNone, rfNone, rfNone, rfNone },
     { rfErase, rfNone, rfNone, rfNone },
-    { rfPass, rfBack, rfOctaveDown, rfOctaveUp },
+    { rfNone, rfNone, rfNone, rfNone },
 };
 
 static constexpr uint8_t kRhythmWindow = 2 * kMatrixStepCols;
@@ -8354,7 +8377,7 @@ static void functRhythmRedo()
 
 static void functRhythmTap(uint8_t button, uint8_t state)
 {
-    PTE->rhythmTap(button, state);
+    PTE->rhythmFunctionButton(button, state);
 }
 
 void cPatternEditor::setActionButtonRhythmFunct()
@@ -8382,6 +8405,313 @@ void cPatternEditor::rhythmEnter()
     rhythmSetPass(rhythmNotesFirst);
 }
 
+// F5: changes the pass. F6 to F8: taps in the rhythm pass, octave and back in the pitch pass.
+void cPatternEditor::rhythmFunctionButton(uint8_t button, uint8_t state)
+{
+    if (button < interfaceButton4 || button > interfaceButton7)
+        return;
+
+    if (button > interfaceButton4 && !rhythmPitchPass)
+    {
+        rhythmTap(button, state);
+        return;
+    }
+    if (state != buttonPress)
+        return;
+
+    switch (button)
+    {
+        case interfaceButton4: rhythmSetPass(!rhythmPitchPass); break;
+        case interfaceButton5:
+        case interfaceButton6:
+            keyboardBase = clamp<int>(keyboardBase + (button == interfaceButton6 ? 12 : -12),
+                                      0,
+                                      Sequencer::STEP_NOTE_MAX / 12 * 12);
+            showActionButtonRhythmLabels();
+            melodicLightUp();
+            break;
+        case interfaceButton7: rhythmBack(); break;
+        default: break;
+    }
+}
+
+bool cPatternEditor::rhythmIsPerc(uint8_t instr)
+{
+#ifdef FEATURE_SYNTH
+    return isSynthInstrument(instr) && engine.isPercSynth(instr - SYNTH_INSTRUMENTS_START_IDX);
+#else
+    return false;
+#endif
+}
+
+// slices of a sample in one of the two slice play modes, 0 = not sliced
+uint8_t cPatternEditor::rhythmSliceCount(uint8_t instr)
+{
+    if (!isSampleInstrument(instr))
+        return 0;
+    const auto& sample = mtProject.instrument[instr];
+    const bool sliced =
+      sample.playMode == playModeSlice || sample.playMode == playModeBeatSlice;
+    return sliced ? std::min<uint8_t>(sample.sliceNumber, MAX_SLICE_NUMBER) : 0;
+}
+
+// loaded samples on the sample tracks, and the synths that are on
+bool cPatternEditor::rhythmCanPlay(uint8_t instr)
+{
+    if (isSampleInstrument(instr))
+        return isSampleTrack(trackerPattern.actualTrack) && mtProject.instrument[instr].isActive;
+#ifdef FEATURE_SYNTH
+    if (isSynthInstrument(instr))
+        return mtProject.values.synthPart[instr - SYNTH_INSTRUMENTS_START_IDX].voiceCount > 0;
+#endif
+    return false;
+}
+
+// what a tap plays. Not assigned: a PERC element on a PERC track, else the note of the track.
+// With "notes first" the taps take the pitches of the list.
+cPatternEditor::RhythmSound cPatternEditor::rhythmTapSound(uint8_t tapIdx)
+{
+    RhythmSound sound;
+    if (!rhythmNotesFirst)
+    {
+        sound = rhythmTaps[trackerPattern.actualTrack][tapIdx];
+        if (sound.instr != 0xFF && (isSynthInstrument(sound.instr) || rhythmCanPlay(sound.instr)))
+            return sound;
+    }
+    sound.instr = gamepadInstrForTrack();
+    sound.slice = -1;
+    sound.note = (!rhythmNotesFirst && rhythmIsPerc(sound.instr)) ? kPercElements[tapIdx].note
+                                                                  : rhythmNextNote(false);
+    return sound;
+}
+
+// two lines per tap: "Kick" / "PERC", "Slice 5" / "break", "hat" / "C5", "Tap"
+void cPatternEditor::rhythmFillTapTexts()
+{
+    for (uint8_t i = 0; i < kRhythmTaps; i++)
+    {
+        char* top = rhythmTapText[i][0];
+        char* bottom = rhythmTapText[i][1];
+        const size_t len = sizeof(rhythmTapText[i][0]);
+        const RhythmSound sound = rhythmTapSound(i);
+        const bool assigned = !rhythmNotesFirst &&
+                              rhythmTaps[trackerPattern.actualTrack][i].instr == sound.instr;
+        const uint8_t slices = rhythmSliceCount(sound.instr);
+
+        snprintf(top, len, "Tap");
+        bottom[0] = 0;
+        if (rhythmNotesFirst)
+            continue;
+        if (rhythmIsPerc(sound.instr))
+        {
+            snprintf(top, len, "%s", percElementName(sound.note));
+            snprintf(bottom, len, "PERC");
+        }
+        else if (assigned && slices > 0)
+        {
+            const int slice = sound.slice >= 0 ? sound.slice : sound.note - FIRST_BEAT_SLICE_NOTE;
+            snprintf(top, len, "Slice %d", slice + 1);
+            snprintf(bottom, len, "%.9s", mtProject.instrument[sound.instr].sample.file_name);
+        }
+        else if (assigned && isSampleInstrument(sound.instr))
+        {
+            snprintf(top, len, "%.9s", mtProject.instrument[sound.instr].sample.file_name);
+            snprintf(bottom, len, "%s", mtNotes[sound.note]);
+        }
+        else if (assigned)
+        {
+            snprintf(top, len, "Synth %d", sound.instr - SYNTH_INSTRUMENTS_START_IDX + 1);
+            snprintf(bottom, len, "%s", mtNotes[sound.note]);
+        }
+    }
+}
+
+// jog wheel while a tap is held: PERC element, slice, or pitch
+void cPatternEditor::rhythmTapJog(int8_t direction)
+{
+    RhythmSound sound = rhythmTapSound(rhythmHeldTap);
+    const int slices = rhythmSliceCount(sound.instr);
+    if (rhythmIsPerc(sound.instr))
+    {
+        int element = kPercElementsCount - 1; // tom
+        for (int i = 0; i < kPercElementsCount; i++)
+        {
+            if (kPercElements[i].name == percElementName(sound.note) ||
+                kPercElements[i].note == sound.note)
+            {
+                element = i;
+                break;
+            }
+        }
+        element = (element + kPercElementsCount + direction) % kPercElementsCount;
+        sound.note = kPercElements[element].note;
+    }
+    else if (slices > 0)
+    {
+        const bool beat = mtProject.instrument[sound.instr].playMode == playModeBeatSlice;
+        int slice = beat ? sound.note - FIRST_BEAT_SLICE_NOTE : sound.slice;
+        slice = (clamp<int>(slice, 0, slices - 1) + slices + direction) % slices;
+        if (beat)
+            sound.note = FIRST_BEAT_SLICE_NOTE + slice;
+        else
+            sound.slice = slice;
+    }
+    else
+    {
+        sound.note = clamp<int>(sound.note + direction, 0, Sequencer::STEP_NOTE_MAX);
+    }
+    rhythmTapAssign(sound);
+}
+
+// arrows while a tap is held: next / previous loaded sample or synth
+void cPatternEditor::rhythmTapInstrument(int8_t direction)
+{
+#ifdef FEATURE_SYNTH
+    const int total = SYNTH_INSTRUMENTS_START_IDX + kSynthInstrumentsCount;
+#else
+    const int total = kSampleInstrumentsCount;
+#endif
+    int instr = rhythmTapSound(rhythmHeldTap).instr;
+    for (int i = 0; i < total; i++)
+    {
+        instr = (instr + total + direction) % total;
+        if (rhythmCanPlay(instr))
+            break;
+    }
+    if (!rhythmCanPlay(instr))
+        return;
+
+    RhythmSound sound;
+    sound.instr = instr;
+    const uint8_t slices = rhythmSliceCount(instr);
+    if (rhythmIsPerc(instr))
+    {
+        sound.note = kPercElements[rhythmHeldTap].note;
+    }
+    else if (slices > 0)
+    {
+        // starts on the slice selected in the sample editor
+        const uint8_t slice = std::min<uint8_t>(mtProject.instrument[instr].selectedSlice, slices - 1);
+        if (mtProject.instrument[instr].playMode == playModeBeatSlice)
+            sound.note = FIRST_BEAT_SLICE_NOTE + slice;
+        else
+            sound.slice = slice;
+    }
+    rhythmTapAssign(sound);
+}
+
+// new sound of the held tap. The hit it has just written follows.
+void cPatternEditor::rhythmTapAssign(const RhythmSound& sound)
+{
+    rhythmTaps[trackerPattern.actualTrack][rhythmHeldTap] = sound;
+    if (rhythmHeldStep >= 0)
+    {
+        rhythmWriteSound(
+          sequencer.getPatternToUI()->track[trackerPattern.actualTrack].step[rhythmHeldStep], sound);
+        newFileManager.setActualPatternStructChanged();
+        refreshPattern();
+        melodicLightUp();
+    }
+    rhythmAudition(sound);
+    showActionButtonRhythmLabels();
+    rhythmShowTap();
+}
+
+// title while a tap is held: "F6 : Kick (PERC)", "F7 : break - slice 5/16", "F8 : hat - C5"
+void cPatternEditor::rhythmShowTap()
+{
+    if (mtConfig.general.patternInfo != 0 || rhythmHeldTap < 0)
+        return;
+    const RhythmSound sound = rhythmTapSound(rhythmHeldTap);
+    const uint8_t slices = rhythmSliceCount(sound.instr);
+    const int button = rhythmHeldTap + 6;
+    char* out = rightTitleBarLabel;
+    const size_t len = 36;
+    if (rhythmIsPerc(sound.instr))
+        snprintf(out, len, "F%d : %s (PERC)", button, percElementName(sound.note));
+    else if (slices > 0)
+        snprintf(out,
+                 len,
+                 "F%d : %.14s - slice %d/%d",
+                 button,
+                 mtProject.instrument[sound.instr].sample.file_name,
+                 (sound.slice >= 0 ? sound.slice : sound.note - FIRST_BEAT_SLICE_NOTE) + 1,
+                 slices);
+    else if (isSampleInstrument(sound.instr))
+        snprintf(out,
+                 len,
+                 "F%d : %.20s - %s",
+                 button,
+                 mtProject.instrument[sound.instr].sample.file_name,
+                 mtNotes[sound.note]);
+    else
+        snprintf(out, len, "F%d : synth - %s", button, mtNotes[sound.note]);
+    titleBar->setRightLabel(rightTitleBarLabel);
+}
+
+// plays a sound at stop, without writing it
+void cPatternEditor::rhythmAudition(const RhythmSound& sound)
+{
+    if (!gamepadStopPreview())
+        return;
+    const uint8_t savedInstr = gamepadInstr;
+    gamepadInstr = sound.instr;
+    if (sound.slice >= 0 && isSampleInstrument(sound.instr))
+    {
+        // the manual note plays the selected slice
+        auto& selected = mtProject.instrument[sound.instr].selectedSlice;
+        const uint8_t savedSlice = selected;
+        selected = sound.slice;
+        padNoteOn(sound.note, false);
+        selected = savedSlice;
+    }
+    else
+    {
+        padNoteOn(sound.note, false);
+    }
+    gamepadInstr = savedInstr;
+}
+
+void cPatternEditor::rhythmWriteSound(Sequencer::strPattern::strTrack::strStep& step,
+                                      const RhythmSound& sound)
+{
+    const auto type = Sequencer::strFxConsts::FX_TYPE_SAMPLE_SLICE;
+    step.note = sound.note;
+    step.instrument = sound.instr;
+    int8_t slot = matrixFindFxSlot(step, type);
+    if (sound.slice >= 0)
+    {
+        if (slot < 0)
+            slot = matrixAllocFxSlot(
+              sequencer.getPatternToUI()->track[trackerPattern.actualTrack], step, type);
+        if (slot >= 0)
+            step.fx[slot] = { (uint8_t)type, (uint8_t)sound.slice };
+    }
+    else if (slot >= 0)
+    {
+        step.fx[slot] = { 0, 0 };
+    }
+}
+
+// Delete held in playback erases the notes that pass, as the erase pad does. false = native Delete
+bool cPatternEditor::rhythmEraseKey(uint8_t state)
+{
+    if (rhythmPitchPass || fillState > 0 || buttons->isButtonPressed(interfaceButtonShift))
+        return false;
+    if (state == buttonPress && !sequencer.isPlay())
+        return false;
+    if (state == buttonHold)
+        return rhythmErasing;
+    if (state == buttonPress || rhythmErasing)
+    {
+        rhythmErasing = (state == buttonPress);
+        rhythmErasePos = -1;
+        rhythmErasePassed();
+        melodicLightUp();
+    }
+    return true;
+}
+
 void cPatternEditor::rhythmSetPass(bool pitchPass)
 {
     melodicReleaseHeld();
@@ -8392,6 +8722,7 @@ void cPatternEditor::rhythmSetPass(bool pitchPass)
         rhythmPitchStep = rhythmFindNote(-1, 1);
     else
         rhythmListPos = 0;
+    showActionButtonRhythmLabels();
     melodicShowTitleBar();
     melodicLightUp();
 }
@@ -8400,9 +8731,6 @@ void cPatternEditor::rhythmSetPass(bool pitchPass)
 void cPatternEditor::rhythmToggleOrder()
 {
     rhythmNotesFirst = !rhythmNotesFirst;
-    display.setControlText2(label[0], rhythmNotesFirst ? "Notes 1st" : "Rhythm 1st");
-    display.refreshControl(label[0]);
-    display.synchronizeRefresh();
     rhythmSetPass(rhythmNotesFirst);
 }
 
@@ -8457,13 +8785,19 @@ void cPatternEditor::rhythmOpenTake()
 
 void cPatternEditor::rhythmTap(uint8_t button, uint8_t state)
 {
-    if (button > interfaceButton7)
+    if (button < interfaceButton5 || button > interfaceButton7)
         return;
+    const uint8_t tapIdx = button - interfaceButton5;
 
     if (state != buttonPress)
     {
         if (state == buttonRelease)
         {
+            if (rhythmHeldTap == tapIdx)
+            {
+                rhythmHeldTap = -1;
+                rhythmHeldStep = -1;
+            }
             display.setControlColors(label[button], display.getTheme().activeLabelsColors);
             display.refreshControl(label[button]);
         }
@@ -8472,25 +8806,23 @@ void cPatternEditor::rhythmTap(uint8_t button, uint8_t state)
 
     // sound and position first, the screen afterwards
     const uint8_t track = trackerPattern.actualTrack;
-    const uint8_t instr = gamepadInstrForTrack();
-    if (rhythmPitchPass)
-        rhythmListPos = 0; // the tap starts the rhythm pass
-    const int8_t note = rhythmNextNote(false);
+    const RhythmSound sound = rhythmTapSound(tapIdx);
+    rhythmHeldTap = tapIdx;
+    rhythmHeldStep = -1;
+    rhythmLastTap = tapIdx; // the step pads place the same sound
 
     gamepadAuditionStop();
-    const int16_t stepIdx = sequencer.tapNote(track, note, instr);
+    const int16_t stepIdx = sequencer.tapNote(track, sound.note, sound.instr, true, sound.slice);
 
     display.setControlColors(label[button], display.getTheme().inactiveLabelsColors);
     display.refreshControl(label[button]);
 
     if (stepIdx < 0)
     {
-        gamepadAudition(note); // stopped: only heard
+        rhythmAudition(sound); // stopped: only heard
+        rhythmShowTap();
         return;
     }
-
-    if (rhythmPitchPass)
-        rhythmSetPass(false);
 
     auto& tr = sequencer.getPatternToUI()->track[track];
     if (stepIdx > tr.length || stepIdx > Sequencer::MAXSTEP)
@@ -8502,14 +8834,26 @@ void cPatternEditor::rhythmTap(uint8_t button, uint8_t state)
     {
         rhythmOpenTake();
         if (step.note < 0)
-            step.instrument = instr;
-        step.note = note;
+            rhythmWriteSound(step, sound);
+        step.note = sound.note;
+        rhythmHeldStep = stepIdx;
         newFileManager.setActualPatternStructChanged();
         refreshPattern();
     }
+    // one sound per step on a track
+    const bool taken = step.note != sound.note || step.instrument != sound.instr;
     rhythmNextNote(true);
     melodicShowTitleBar();
     melodicLightUp();
+    if (taken && !rhythmNotesFirst && mtConfig.general.patternInfo == 0)
+    {
+        snprintf(rightTitleBarLabel,
+                 sizeof(rightTitleBarLabel),
+                 "Step %d is taken : %s",
+                 stepIdx + 1,
+                 rhythmIsPerc(step.instrument) ? percElementName(step.note) : mtNotes[step.note]);
+        titleBar->setRightLabel(rightTitleBarLabel);
+    }
 }
 
 // step pad of the rhythm pass
@@ -8525,8 +8869,8 @@ void cPatternEditor::rhythmToggleStep(uint16_t stepIdx)
     const bool place = step.note < 0;
     if (place)
     {
-        step.note = rhythmNextNote(true);
-        step.instrument = gamepadInstrForTrack();
+        rhythmWriteSound(step, rhythmTapSound(rhythmLastTap));
+        rhythmNextNote(true);
     }
     else
     {
@@ -8560,7 +8904,11 @@ void cPatternEditor::rhythmPitchKey(uint8_t pad, int8_t note)
     if (rhythmPitchStep < 0 || tr.step[rhythmPitchStep].note < 0)
         rhythmPitchStep = rhythmFindNote(rhythmPitchStep, 1); // the rhythm changed meanwhile
 
+    const uint8_t savedInstr = gamepadInstr;
+    if (rhythmPitchStep >= 0)
+        gamepadInstr = tr.step[rhythmPitchStep].instrument; // a kit has several
     keyboardNoteOn(pad, note);
+    gamepadInstr = savedInstr;
     if (rhythmPitchStep < 0)
     {
         melodicLightUp();
@@ -8771,18 +9119,6 @@ void cPatternEditor::rhythmPadEvent(uint8_t pad, uint8_t state)
 
     switch (function)
     {
-        case rfPass: rhythmSetPass(!rhythmPitchPass); break;
-        case rfBack: rhythmBack(); break;
-        case rfOctaveDown:
-        case rfOctaveUp:
-            if (rhythmPitchPass)
-            {
-                keyboardBase = clamp<int>(
-                  keyboardBase + (function == rfOctaveUp ? 12 : -12), 0, Sequencer::STEP_NOTE_MAX / 12 * 12);
-                melodicShowTitleBar();
-                melodicLightUp();
-            }
-            break;
         default: break;
     }
 }
@@ -8818,43 +9154,46 @@ void cPatternEditor::rhythmShowTitleBar()
 
     char* out = rightTitleBarLabel;
     const size_t len = sizeof(rightTitleBarLabel);
-    const char* octave = mtNotes[keyboardBase] + 1; // "C5" -> "5"
+    const bool stopped = sequencer.isStop();
+    rhythmShownStopped = stopped;
     if (rhythmPitchPass && rhythmNotesFirst)
     {
         snprintf(out,
                  len,
-                 "Notes : %d%s%s  Oct %s",
+                 rhythmListCount > 0 ? "%d notes, last %s - F5 : rhythm" : "Play your notes, then F5",
                  rhythmListCount,
-                 rhythmListCount > 0 ? "  last " : "",
-                 rhythmListCount > 0 ? mtNotes[rhythmList[rhythmListCount - 1]] : "",
-                 octave);
+                 rhythmListCount > 0 ? mtNotes[rhythmList[rhythmListCount - 1]] : "");
     }
     else if (rhythmPitchPass)
     {
         if (rank > 0)
             snprintf(out,
                      len,
-                     "Note %d/%d : %s  Oct %s",
+                     "Note %d/%d : %s - play a key",
                      rank,
                      total,
-                     mtNotes[tr.step[rhythmPitchStep].note],
-                     octave);
+                     rhythmIsPerc(tr.step[rhythmPitchStep].instrument) ? percElementName(tr.step[rhythmPitchStep].note)
+                                    : mtNotes[tr.step[rhythmPitchStep].note]);
         else
-            snprintf(out, len, "No note on this track");
+            snprintf(out, len, "No rhythm yet - F5 : back");
     }
     else if (rhythmNotesFirst && rhythmListCount > 0)
     {
         snprintf(out,
                  len,
-                 "Rhythm p%d : next %d/%d %s",
-                 rhythmPage + 1,
+                 stopped ? "Play, then tap - next %d/%d %s" : "Tap F6 F7 F8 - next %d/%d %s",
                  rhythmListPos % rhythmListCount + 1,
                  rhythmListCount,
                  mtNotes[rhythmNextNote(false)]);
     }
     else
     {
-        snprintf(out, len, "Rhythm p%d : %d notes", rhythmPage + 1, total);
+        if (!stopped)
+            snprintf(out, len, "Tap F6 F7 F8 - %d hits", total);
+        else if (total == 0)
+            snprintf(out, len, "Play, then tap F6 F7 F8");
+        else
+            snprintf(out, len, "%d hits - F5 : choose notes", total);
     }
     titleBar->showRightLabel(true);
     titleBar->setRightLabel(rightTitleBarLabel);
@@ -8875,6 +9214,8 @@ void cPatternEditor::rhythmLightUp()
     gamepadLastPlayStep = playStep;
     if (stopped)
         rhythmTakeOpen = false; // the next take gets its own undo revision
+    if (stopped != rhythmShownStopped)
+        melodicShowTitleBar(); // the hint depends on the transport
     const int16_t window = rhythmWindowStart();
     if (rhythmPitchPass && !rhythmNotesFirst && rhythmPitchStep >= 0)
         rhythmPage = (rhythmPitchStep / kMatrixStepsPerPage) % kMatrixPages;
@@ -8929,11 +9270,7 @@ void cPatternEditor::rhythmLightUp()
             uint8_t level = 0;
             switch (kRhythmFunctions[row][i])
             {
-                case rfErase: level = rhythmErasing ? front : dim; break;
-                case rfPass: level = rhythmPitchPass ? front : mid; break;
-                case rfBack:
-                case rfOctaveDown:
-                case rfOctaveUp: level = rhythmPitchPass ? dim : 0; break;
+                case rfErase: level = rhythmErasing ? front : (rhythmPitchPass ? 0 : dim); break;
                 default: break;
             }
             if (level > 0)

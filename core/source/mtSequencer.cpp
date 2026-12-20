@@ -2857,7 +2857,8 @@ uint8_t Sequencer::recVelocity()
            mtConfig.general.recOptions == recOptions_velocity;
 }
 
-int16_t Sequencer::tapNote(uint8_t track, int8_t note, uint8_t instrument, bool willWrite)
+int16_t Sequencer::tapNote(
+  uint8_t track, int8_t note, uint8_t instrument, bool willWrite, int8_t slice)
 {
     if (track >= kAllTracks || !player.isPlay || player.preRecMetronomeActive ||
         (player.selectionMode && !player.selectionModeLooped))
@@ -2891,6 +2892,8 @@ int16_t Sequencer::tapNote(uint8_t track, int8_t note, uint8_t instrument, bool 
     strPlayer::strPlayerTrack::strSendStep step;
     step.note = note;
     step.instrument = instrument;
+    if (slice >= 0)
+        step.fx[1] = { fx.FX_TYPE_SAMPLE_SLICE, (uint8_t)slice };
 
 #ifdef FEATURE_SYNTH
     if (isSynthInstrument(instrument))

@@ -134,6 +134,7 @@ class audioEngine
     // the same tick by several tracks, a note with the FX wins over a note without it.
     void beginSynthStepFx(); // once per tick, before the tracks are played
     void seqSynthStepFx(uint8_t synthIdx, int16_t gatePercent, int16_t cutoffPercent);
+    bool isPercSynth(uint8_t synthIdx); // PERC drum engine loaded in this slot?
     void refreshSynthInstrumentParams(SynthPartSettings& synthSettings, int synthIdx);
     float getSynthVoiceRMS(uint8_t channel, int synthIdx);
 #endif

@@ -23,9 +23,10 @@ void TitleBar::setTitle(const char*t){T=t;} void TitleBar::setRightLabel(const c
 void cDisplay::setControlText(hControl h,const char*t){L1[h]=t;} void cDisplay::setControlText2(hControl h,const char*t){L2[h]=t;}
 void cDisplay::setControlShow(hControl h){shown[h]=1;} void cDisplay::setControlHide(hControl h){shown[h]=0;}
 bool Buttons::isButtonPressed(int b){return btn.count(b);}
+static int perc_=-1; bool audioEngine::isPercSynth(uint8_t i){return i==perc_;}
 void sendMidiNoteOn(uint8_t n,uint8_t v,uint8_t ch,bool s){log("ON %d ch%d syn%d",n,ch,s);}
 void sendMidiNoteOff(uint8_t n,uint8_t v,uint8_t ch,bool s){log("OFF %d ch%d syn%d",n,ch,s);}
-uint8_t playerEngine::noteOn(uint8_t i,int8_t n,int8_t v,uint8_t,uint8_t,uint8_t,uint8_t){log("SMP %d ins%d tr%d",n,i,(int)(this-instrumentPlayer));return 0;}
+uint8_t playerEngine::noteOn(uint8_t i,int8_t n,int8_t v,uint8_t,uint8_t,uint8_t t2,uint8_t v2){log(t2==Sequencer::strFxConsts::FX_TYPE_SAMPLE_SLICE?"SMP %d ins%d sl%d":"SMP %d ins%d tr%d",n,i,t2==Sequencer::strFxConsts::FX_TYPE_SAMPLE_SLICE?v2:(int)(this-instrumentPlayer));return 0;}
 #define PTE (&patternEditor)
 using S=Sequencer;
 static InputProcessor* ip; static Buttons bt; static TitleBar tb_;

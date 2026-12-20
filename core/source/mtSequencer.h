@@ -911,7 +911,12 @@ class Sequencer
     // and returns the quantized step to write, -1 if the pattern is not playing. A tap ahead of
     // its step silences the first pass of that step, so that the note does not sound twice.
     // willWrite = false: the note is only heard, the pattern plays on unchanged.
-    int16_t tapNote(uint8_t track, int8_t note, uint8_t instrument, bool willWrite = true);
+    // slice >= 0: slice of the sample, as the Slice step FX.
+    int16_t tapNote(uint8_t track,
+                    int8_t note,
+                    uint8_t instrument,
+                    bool willWrite = true,
+                    int8_t slice = -1);
     void updateTrackLengths(strPattern* pattern);
 
     uint8_t noMoreRecOpen();

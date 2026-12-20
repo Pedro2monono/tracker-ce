@@ -18,6 +18,23 @@ void sendCopySelection();
 void sendPasteSelection();
 void changeSelectedStepValue(int16_t value);
 
+// Fixed notes of the PERC drum synth, two semitones each from C5. Toms: below C5 and from C6.
+struct PercElement
+{
+    const char* name;
+    int8_t note;
+};
+static constexpr PercElement kPercElements[] = {
+    { "Kick", 60 },    { "Snare", 62 }, { "Closed HH", 64 }, { "Open HH", 66 },
+    { "Cymbal", 68 },  { "Perc", 70 },  { "Tom", 48 },
+};
+static constexpr uint8_t kPercElementsCount = sizeof(kPercElements) / sizeof(kPercElements[0]);
+
+static inline const char* percElementName(int note)
+{
+    return (note >= 60 && note < 72) ? kPercElements[(note - 60) / 2].name : "Tom";
+}
+
 class cPatternEditor : public ModuleBase
 {
 
@@ -493,6 +510,32 @@ class cPatternEditor : public ModuleBase
     bool rhythmPitchOpen = false; // one undo revision per pitch pass
     bool rhythmErasing = false;   // erase pad held
     int16_t rhythmErasePos = -1;
+    static constexpr uint8_t kRhythmTaps = 3;         // F6 to F8
+    struct RhythmSound
+    {
+        uint8_t instr = 0xFF; // 0xFF = not assigned: instrument and note of the track
+        int8_t note = 60;
+        int8_t slice = -1; // Slice FX, -1 = none
+    };
+    RhythmSound rhythmTaps[kAllTracks][kRhythmTaps]; // for the session
+    char rhythmTapText[kRhythmTaps][2][12] = {};
+    uint8_t rhythmLastTap = 0;
+    int8_t rhythmHeldTap = -1;
+    int16_t rhythmHeldStep = -1; // step written by the held tap
+    bool rhythmShownStopped = true;
+    bool rhythmIsPerc(uint8_t instr);
+    uint8_t rhythmSliceCount(uint8_t instr);
+    bool rhythmCanPlay(uint8_t instr);
+    RhythmSound rhythmTapSound(uint8_t tapIdx);
+    void rhythmFillTapTexts();
+    void rhythmTapJog(int8_t direction);
+    void rhythmTapInstrument(int8_t direction);
+    void rhythmTapAssign(const RhythmSound& sound);
+    void rhythmShowTap();
+    void rhythmAudition(const RhythmSound& sound);
+    void rhythmWriteSound(Sequencer::strPattern::strTrack::strStep& step, const RhythmSound& sound);
+    void rhythmFunctionButton(uint8_t button, uint8_t state);
+    bool rhythmEraseKey(uint8_t state);
     void rhythmEnter();
     void rhythmSetPass(bool pitchPass);
     void rhythmToggleOrder();

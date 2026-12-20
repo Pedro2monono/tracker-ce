@@ -433,6 +433,12 @@ void cPatternEditor::showStep()
 
     if (melodicMode == kPadModeRhythm) // F3 = Undo
         return;
+    if (melodicMode == kPadModeGamepad) // F3 = Preview
+    {
+        display.setControlText2(label[2], "");
+        display.refreshControl(label[2]);
+        return;
+    }
     if (melodicMode == kPadModeAlpha) // F3 selects the keyboard instead of the step jump
     {
         display.setControlText2(label[2], alphaZigzag ? "Zigzag" : "Normal");
@@ -1498,9 +1504,12 @@ void cPatternEditor::showActionButtonPage1Labels()
 {
     display.setControlText(label[0], "Pattern");
     display.setControlText(label[1], "Length");
-    display.setControlText(label[2], melodicMode == kPadModeAlpha ? "Keyboard" : "Step jump");
-    display.setControlText(label[3], "Fill");
-    display.setControlText(label[4], "Preview");
+    const bool gamepad = melodicMode == kPadModeGamepad; // F3 = Preview, F4 and F5 unused
+    display.setControlText(label[2],
+                           gamepad ? "Preview"
+                                   : (melodicMode == kPadModeAlpha ? "Keyboard" : "Step jump"));
+    display.setControlText(label[3], gamepad ? "" : "Fill");
+    display.setControlText(label[4], gamepad ? "" : "Preview");
     display.setControlText(label[5], "Undo");
     display.setControlText(label[6], "Redo");
     display.setControlText(label[7], "More");
@@ -1569,15 +1578,28 @@ void cPatternEditor::showActionButtonPage1Labels()
     display.synchronizeRefresh();
 }
 
-// F1 order, F2 length, F3 undo, F4 redo, F5 to F8 tap
+// F1 order, F2 length, F3 undo, F4 redo, F5 pass, F6 to F8 depend on the pass
 void cPatternEditor::showActionButtonRhythmLabels()
 {
-    static const char* const kLabels[8] = { "Order", "Length", "Undo", "Redo",
-                                            "Tap",   "Tap",    "Tap",  "Tap" };
+    const char* texts[8] = { "Order", "Length", "Undo", "Redo", "Rhythm", "Tap", "Tap", "Tap" };
+    const char* octave = mtNotes[keyboardBase] + 1; // "C5" -> "5"
+    if (rhythmPitchPass)
+    {
+        texts[4] = "Notes";
+        texts[5] = "Octave -";
+        texts[6] = "Octave +";
+        texts[7] = "Back";
+    }
+    else
+    {
+        rhythmFillTapTexts();
+        for (uint8_t i = 0; i < kRhythmTaps; i++)
+            texts[5 + i] = rhythmTapText[i][0];
+    }
 
     for (uint8_t i = 0; i < 8; i++)
     {
-        display.setControlText(label[i], kLabels[i]);
+        display.setControlText(label[i], texts[i]);
         display.setControlText2(label[i], "");
         display.setControlColors(label[i], display.getTheme().activeLabelsColors);
         display.setControlData(label[i], i < 2 ? &labelDataGreen : &labelDataRed);
@@ -1590,6 +1612,18 @@ void cPatternEditor::showActionButtonRhythmLabels()
                                  controlStyleCenterX | controlStyleCenterY | controlStyleFont2);
     }
     display.setControlText2(label[0], rhythmNotesFirst ? "Notes 1st" : "Rhythm 1st");
+    display.setControlText2(label[4], rhythmPitchPass ? "> Rhythm" : "> Notes");
+    display.setControlColors(label[4], display.getTheme().activeButtonLabelsColors);
+    if (rhythmPitchPass)
+    {
+        display.setControlText2(label[5], octave);
+        display.setControlText2(label[6], octave);
+    }
+    else
+    {
+        for (uint8_t i = 0; i < kRhythmTaps; i++)
+            display.setControlText2(label[5 + i], rhythmTapText[i][1]);
+    }
     showLength(1);
 
     for (uint8_t i = 0; i < 8; i++)
