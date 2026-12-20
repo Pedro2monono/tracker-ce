@@ -281,6 +281,19 @@ AUDIO_CORE_RAM void Sequencer::play_microStep(int row)
                (uint8_t*)&patternRow.step[playerRow.actual_pos],
                sizeof(strPattern::strTrack::strStep));
 
+        if (tapSkipStep >= 0 && row == tapSkipTrack)
+        {
+            if (playerRow.actual_pos == tapSkipStep)
+            {
+                // the tap already played it
+                stepToSend.note = STEP_NOTE_EMPTY;
+                stepToSend.fx[0].type = fx.FX_TYPE_NONE;
+                stepToSend.fx[1].type = fx.FX_TYPE_NONE;
+                stepToSend.micromove = -1;
+            }
+            tapSkipStep = -1; // valid for the next step only
+        }
+
         if (isCustomPlayMode(row))
         {
             if (playerRow.custom_fx)
@@ -1686,6 +1699,8 @@ void Sequencer::stop(StopContext context)
 {
     LOG("sequencer stop");
 
+    tapSkipStep = -1;
+
     songTimer.stop();
     stopAllOpenNotes();
     cancelFxes();
@@ -2840,6 +2855,62 @@ uint8_t Sequencer::recVelocity()
 {
     return mtConfig.general.recOptions == recOptions_microtimingAndVelocity ||
            mtConfig.general.recOptions == recOptions_velocity;
+}
+
+int16_t Sequencer::tapNote(uint8_t track, int8_t note, uint8_t instrument)
+{
+    if (track >= kAllTracks || !player.isPlay || player.preRecMetronomeActive ||
+        (player.selectionMode && !player.selectionModeLooped))
+    {
+        return -1;
+    }
+
+    strPlayer::strPlayerTrack& playerTrack = player.track[track];
+    const int16_t currentStep = playerTrack.actual_pos;
+    const bool stepNotFiredYet = playerTrack.uStep <= 1; // fired at the next tick
+    int16_t destStep = getDestRecordingStep(track, true);
+    if (player.selectionModeLooped && destStep > player.loopSelection.lastStep)
+    {
+        destStep = player.loopSelection.firstStep;
+    }
+    if (destStep != currentStep || stepNotFiredYet)
+    {
+        tapSkipTrack = track;
+        tapSkipStep = destStep;
+    }
+
+    if (isTrackEngineMuted(track))
+    {
+        return destStep;
+    }
+
+    stopOpenNoteOnTrack(track);
+    playerTrack.roll.reset();
+    playerTrack.arp.reset();
+
+    strPlayer::strPlayerTrack::strSendStep step;
+    step.note = note;
+    step.instrument = instrument;
+
+#ifdef FEATURE_SYNTH
+    if (isSynthInstrument(instrument))
+    {
+        engine.beginSynthStepFx();
+        engine.seqSynthStepFx(instrumentIdxToMidiChannel(instrument) - 1, -1, -1);
+    }
+#endif
+    sendNoteOn(track, &step);
+
+    // from here the sequencer handles it as the note of a step: the next one closes it
+    playerTrack.stepSent = step;
+    playerTrack.stepTimer = 0;
+    playerTrack.stepLength = 9999;
+    playerTrack.noteTimer = 0;
+    playerTrack.noteLength = -1;
+    playerTrack.stepOpen = 1;
+    playerTrack.noteOpen = 1;
+
+    return destStep;
 }
 
 AUDIO_CORE_FLASH void Sequencer::handleNoteOn(

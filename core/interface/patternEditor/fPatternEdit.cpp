@@ -58,6 +58,10 @@ static void functNextActionButtonPage();
 static void functUndoRedo(uint8_t state, bool undo);
 static void functUndoRedoOnLeftRight(int8_t dir);
 static void functAlphaKeyboard();
+static void functRhythmOrder();
+static void functRhythmUndo();
+static void functRhythmRedo();
+static void functRhythmTap(uint8_t button, uint8_t state);
 
 // step buttons
 static void functNote(uint8_t state);
@@ -291,6 +295,11 @@ void cPatternEditor::update()
         sequencer.ptrPlayer->track[trackerPattern.actualTrack].actual_pos != gamepadLastPlayStep)
     {
         melodicLightUp();
+    }
+
+    if (melodicMode == kPadModeRhythm)
+    {
+        rhythmErasePassed();
     }
 
     if (!refreshPlayheadOnScreen() && editMode)
@@ -5397,6 +5406,14 @@ void cPatternEditor::refreshActualActionButtonPage()
 {
     ip->clearButtonsRange(interfaceButton0, interfaceButton7);
 
+    if (melodicMode == kPadModeRhythm)
+    {
+        actualActionButtonsPage = 0; // no "More" page in this mode
+        setActionButtonRhythmFunct();
+        showActionButtonRhythmLabels();
+        return;
+    }
+
     switch (actualActionButtonsPage)
     {
         case 0:
@@ -5980,6 +5997,8 @@ void cPatternEditor::padModeListConfirm()
         gamepadEnter();
     if (mode == kPadModeAlpha)
         alphaEnter();
+    if (mode == kPadModeRhythm)
+        rhythmEnter();
 
     if (mode != kPadModeNormal)
         padModeLast = mode;
@@ -7646,6 +7665,7 @@ void cPatternEditor::melodicPadEvent(uint8_t pad, uint8_t state)
     {
         case kPadModeGamepad: gamepadPadEvent(pad, state); break;
         case kPadModeAlpha: alphaPadEvent(pad, state); break;
+        case kPadModeRhythm: rhythmPadEvent(pad, state); break;
         default: break;
     }
 }
@@ -7687,6 +7707,7 @@ void cPatternEditor::melodicLightUp()
     {
         case kPadModeGamepad: gamepadLightUp(); break;
         case kPadModeAlpha: alphaLightUp(); break;
+        case kPadModeRhythm: rhythmLightUp(); break;
         default: break;
     }
 }
@@ -7697,6 +7718,7 @@ void cPatternEditor::melodicShowTitleBar()
     {
         case kPadModeGamepad: gamepadShowTitleBar(); break;
         case kPadModeAlpha: alphaShowTitleBar(); break;
+        case kPadModeRhythm: rhythmShowTitleBar(); break;
         default: break;
     }
 }
@@ -7705,6 +7727,8 @@ void cPatternEditor::melodicShowTitleBar()
 void cPatternEditor::melodicAfterUndo()
 {
     alphaHistoryCount = 0; // its entries no longer match the pattern
+    rhythmTakeOpen = false;
+    rhythmPitchOpen = false;
     gamepadGoTo(trackerPattern.actualStep);
 }
 
@@ -7713,6 +7737,7 @@ void cPatternEditor::melodicReleaseHeld()
 {
     gamepadHeldChordPad = -1;
     alphaHeldGap = 0;
+    rhythmErasing = false;
     if (keyboardHeldPad >= 0)
         keyboardNoteOff(keyboardHeldPad);
 }
@@ -8034,5 +8059,542 @@ void cPatternEditor::alphaLightUp()
     {
         for (uint8_t col = kAlphaGapCols; col < kMatrixCols; col++)
             keyboardLightKey(row * kMatrixCols + col, alphaNoteForPad(row, col), strongNote);
+    }
+}
+
+// ##############################################################################################
+// ###############################           RHYTHM FIRST           #############################
+// ##############################################################################################
+// Rhythm pass : columns 0-7 = 32 steps, F5 to F8 = tap while the pattern plays.
+// Pitch pass  : columns 0-7 = chromatic keyboard.
+// "Rhythm 1st": the taps write the default note, then each key gives its pitch to the next note.
+// "Notes 1st" : the keys fill a list, then each tap takes the next pitch of the list.
+
+enum RhythmFunction : uint8_t
+{
+    rfNone = 0,
+    rfErase,
+    rfPass,
+    rfBack,
+    rfOctaveDown,
+    rfOctaveUp
+};
+
+static constexpr uint8_t kRhythmFunctions[kMatrixRows - 1][4] = {
+    { rfNone, rfNone, rfNone, rfNone },
+    { rfErase, rfNone, rfNone, rfNone },
+    { rfPass, rfBack, rfOctaveDown, rfOctaveUp },
+};
+
+static void functRhythmOrder()
+{
+    PTE->rhythmToggleOrder();
+}
+
+static void functRhythmUndo()
+{
+    PTE->rhythmUndoRedo(true);
+}
+
+static void functRhythmRedo()
+{
+    PTE->rhythmUndoRedo(false);
+}
+
+static void functRhythmTap(uint8_t button, uint8_t state)
+{
+    PTE->rhythmTap(button, state);
+}
+
+void cPatternEditor::setActionButtonRhythmFunct()
+{
+    ip->setButtonObj(interfaceButton0, buttonPress, functRhythmOrder);
+    ip->setButtonObj(interfaceButton1, functChangePatternLength);
+    ip->setButtonObj(interfaceButton2, buttonPress, functRhythmUndo);
+    ip->setButtonObj(interfaceButton3, buttonPress, functRhythmRedo);
+    ip->setButtonObj(interfaceButton4, functRhythmTap);
+    ip->setButtonObj(interfaceButton5, functRhythmTap);
+    ip->setButtonObj(interfaceButton6, functRhythmTap);
+    ip->setButtonObj(interfaceButton7, functRhythmTap);
+}
+
+void cPatternEditor::rhythmEnter()
+{
+    rhythmListCount = 0;
+    rhythmListPos = 0;
+    gamepadEnter(); // same default note and instrument
+    keyboardInitBase();
+
+    melodicMode = kPadModeRhythm;
+    rhythmPage = (trackerPattern.actualStep / kMatrixStepsPerPage) % kMatrixPages;
+    matrixRefreshActionButtons();
+    rhythmSetPass(rhythmNotesFirst);
+}
+
+void cPatternEditor::rhythmSetPass(bool pitchPass)
+{
+    melodicReleaseHeld();
+    rhythmPitchPass = pitchPass;
+    rhythmTakeOpen = false;
+    rhythmPitchOpen = false;
+    if (pitchPass)
+        rhythmPitchStep = rhythmFindNote(-1, 1);
+    else
+        rhythmListPos = 0;
+    melodicShowTitleBar();
+    melodicLightUp();
+}
+
+// Changing the order erases nothing and starts the first pass of the new order
+void cPatternEditor::rhythmToggleOrder()
+{
+    rhythmNotesFirst = !rhythmNotesFirst;
+    display.setControlText2(label[0], rhythmNotesFirst ? "Notes 1st" : "Rhythm 1st");
+    display.refreshControl(label[0]);
+    display.synchronizeRefresh();
+    rhythmSetPass(rhythmNotesFirst);
+}
+
+void cPatternEditor::rhythmUndoRedo(bool undo)
+{
+    if (undo)
+        newFileManager.undoPattern();
+    else
+        newFileManager.redoPattern();
+    focusOnActual();
+    showLength();
+    melodicAfterUndo();
+}
+
+// next / previous note of the track, loops at both ends, -1 = no note
+int16_t cPatternEditor::rhythmFindNote(int16_t from, int8_t direction)
+{
+    const auto& tr = sequencer.getPatternToUI()->track[trackerPattern.actualTrack];
+    const int count = std::min<int>(tr.length, Sequencer::MAXSTEP) + 1;
+    int pos = from;
+    for (int i = 0; i < count; i++)
+    {
+        pos += direction;
+        if (pos >= count)
+            pos = 0;
+        if (pos < 0)
+            pos = count - 1;
+        if (tr.step[pos].note >= 0)
+            return pos;
+    }
+    return -1;
+}
+
+// pitch of the next point of the rhythm
+int8_t cPatternEditor::rhythmNextNote(bool consume)
+{
+    if (!rhythmNotesFirst || rhythmListCount == 0)
+        return gamepadNote;
+    const int8_t note = rhythmList[rhythmListPos % rhythmListCount];
+    if (consume)
+        rhythmListPos = (rhythmListPos + 1) % rhythmListCount;
+    return note;
+}
+
+void cPatternEditor::rhythmOpenTake()
+{
+    // at stop each edit has its own revision, in playback the whole take has one
+    if (!rhythmTakeOpen || sequencer.isStop())
+        newFileManager.storePatternUndoRevision();
+    rhythmTakeOpen = !sequencer.isStop();
+}
+
+void cPatternEditor::rhythmTap(uint8_t button, uint8_t state)
+{
+    if (button > interfaceButton7)
+        return;
+
+    if (state != buttonPress)
+    {
+        if (state == buttonRelease)
+        {
+            display.setControlColors(label[button], display.getTheme().activeLabelsColors);
+            display.refreshControl(label[button]);
+        }
+        return;
+    }
+
+    // sound and position first, the screen afterwards
+    const uint8_t track = trackerPattern.actualTrack;
+    const uint8_t instr = gamepadInstrForTrack();
+    if (rhythmPitchPass)
+        rhythmListPos = 0; // the tap starts the rhythm pass
+    const int8_t note = rhythmNextNote(false);
+
+    gamepadAuditionStop();
+    const int16_t stepIdx = sequencer.tapNote(track, note, instr);
+
+    display.setControlColors(label[button], display.getTheme().inactiveLabelsColors);
+    display.refreshControl(label[button]);
+
+    if (stepIdx < 0)
+    {
+        gamepadAudition(note); // stopped: only heard
+        return;
+    }
+
+    if (rhythmPitchPass)
+        rhythmSetPass(false);
+
+    auto& tr = sequencer.getPatternToUI()->track[track];
+    if (stepIdx > tr.length || stepIdx > Sequencer::MAXSTEP)
+        return;
+    auto& step = tr.step[stepIdx];
+
+    // a take adds to the track; "notes first" replaces the pitch of an occupied step
+    if (step.note < 0 || rhythmNotesFirst)
+    {
+        rhythmOpenTake();
+        if (step.note < 0)
+            step.instrument = instr;
+        step.note = note;
+        newFileManager.setActualPatternStructChanged();
+        refreshPattern();
+    }
+    rhythmNextNote(true);
+    melodicShowTitleBar();
+    melodicLightUp();
+}
+
+// step pad of the rhythm pass
+void cPatternEditor::rhythmToggleStep(uint16_t stepIdx)
+{
+    const uint8_t track = trackerPattern.actualTrack;
+    auto& tr = sequencer.getPatternToUI()->track[track];
+    if (stepIdx > tr.length || stepIdx > Sequencer::MAXSTEP)
+        return;
+    auto& step = tr.step[stepIdx];
+
+    rhythmOpenTake();
+    const bool place = step.note < 0;
+    if (place)
+    {
+        step.note = rhythmNextNote(true);
+        step.instrument = gamepadInstrForTrack();
+    }
+    else
+    {
+        melodicClearNote(step);
+    }
+    newFileManager.setActualPatternStructChanged();
+
+    trackerPattern.actualStep = stepIdx;
+    refreshPattern();
+    melodicShowTitleBar();
+    melodicLightUp();
+    if (place)
+        gamepadPreview(track, stepIdx);
+}
+
+// key of the pitch pass
+void cPatternEditor::rhythmPitchKey(uint8_t pad, int8_t note)
+{
+    if (rhythmNotesFirst)
+    {
+        keyboardNoteOn(pad, note);
+        if (rhythmListCount < kRhythmListSize)
+            rhythmList[rhythmListCount++] = note;
+        melodicShowTitleBar();
+        melodicLightUp();
+        return;
+    }
+
+    const uint8_t track = trackerPattern.actualTrack;
+    auto& tr = sequencer.getPatternToUI()->track[track];
+    if (rhythmPitchStep < 0 || tr.step[rhythmPitchStep].note < 0)
+        rhythmPitchStep = rhythmFindNote(rhythmPitchStep, 1); // the rhythm changed meanwhile
+
+    keyboardNoteOn(pad, note);
+    if (rhythmPitchStep < 0)
+    {
+        melodicLightUp();
+        return; // no note on the track: only heard
+    }
+
+    if (!rhythmPitchOpen)
+        newFileManager.storePatternUndoRevision();
+
+    const int16_t edited = rhythmPitchStep;
+    tr.step[edited].note = note; // FX, volume and microtiming stay
+    gamepadNote = note;          // P-08
+    newFileManager.setActualPatternStructChanged();
+
+    rhythmPitchStep = rhythmFindNote(edited, 1);
+    rhythmPitchOpen = rhythmPitchStep > edited; // a new pass starts when it loops
+
+    trackerPattern.actualStep = rhythmPitchStep;
+    refreshPattern();
+    melodicShowTitleBar();
+    melodicLightUp();
+}
+
+// "rhythm first": returns to the previous note; "notes first": removes the last pitch
+void cPatternEditor::rhythmBack()
+{
+    if (!rhythmPitchPass)
+        return;
+    if (rhythmNotesFirst)
+    {
+        if (rhythmListCount > 0)
+            rhythmListCount--;
+    }
+    else
+    {
+        rhythmPitchStep = rhythmFindNote(rhythmPitchStep, -1);
+        if (rhythmPitchStep >= 0)
+        {
+            trackerPattern.actualStep = rhythmPitchStep;
+            refreshPattern();
+            gamepadPreview(trackerPattern.actualTrack, rhythmPitchStep);
+        }
+    }
+    melodicShowTitleBar();
+    melodicLightUp();
+}
+
+// Erase pad held in playback: clears the steps under the playhead. A note is heard one last time,
+// because it has just been fired when it is erased.
+void cPatternEditor::rhythmErasePassed()
+{
+    if (!rhythmErasing || !sequencer.isPlay())
+        return;
+
+    const uint8_t track = trackerPattern.actualTrack;
+    auto& tr = sequencer.getPatternToUI()->track[track];
+    const int count = std::min<int>(tr.length, Sequencer::MAXSTEP) + 1;
+    const int pos = sequencer.ptrPlayer->track[track].actual_pos;
+    if (pos == rhythmErasePos || pos < 0 || pos >= count)
+        return;
+
+    // the screen can miss a step at a fast tempo: catch up, but not after a jump
+    int first = pos;
+    if (rhythmErasePos >= 0)
+    {
+        const int passed = (pos - rhythmErasePos + count) % count;
+        if (passed <= 4)
+            first = (rhythmErasePos + 1) % count;
+    }
+    rhythmErasePos = pos;
+
+    bool changed = false;
+    for (int s = first;; s = (s + 1) % count)
+    {
+        if (tr.step[s].note != Sequencer::STEP_NOTE_EMPTY)
+        {
+            if (!changed)
+                rhythmOpenTake();
+            changed = true;
+            melodicClearNote(tr.step[s]);
+        }
+        if (s == pos)
+            break;
+    }
+    if (changed)
+    {
+        newFileManager.setActualPatternStructChanged();
+        refreshPattern();
+        melodicShowTitleBar();
+        melodicLightUp();
+    }
+}
+
+void cPatternEditor::rhythmPadEvent(uint8_t pad, uint8_t state)
+{
+    const uint8_t row = pad / kMatrixCols;
+    const uint8_t col = pad % kMatrixCols;
+
+    if (col < kMatrixStepCols)
+    {
+        if (!rhythmPitchPass)
+        {
+            if (state == buttonPress)
+                rhythmToggleStep(rhythmPage * kMatrixStepsPerPage + row * kMatrixStepCols + col);
+            return;
+        }
+        if (state == buttonRelease)
+        {
+            keyboardNoteOff(pad);
+            melodicLightUp();
+            return;
+        }
+        const int note = keyboardBase + (kMatrixRows - 1 - row) * kMatrixStepCols + col;
+        if (note <= Sequencer::STEP_NOTE_MAX)
+            rhythmPitchKey(pad, note);
+        return;
+    }
+
+    if (row == kMatrixRows - 1)
+    {
+        if (state == buttonPress)
+        {
+            rhythmPage = col - kMatrixStepCols;
+            melodicShowTitleBar();
+            melodicLightUp();
+        }
+        return;
+    }
+
+    const uint8_t function = kRhythmFunctions[row][col - kMatrixStepCols];
+    if (function == rfErase)
+    {
+        rhythmErasing = (state == buttonPress);
+        rhythmErasePos = -1;
+        rhythmErasePassed();
+        melodicLightUp();
+        return;
+    }
+    if (state != buttonPress)
+        return;
+
+    switch (function)
+    {
+        case rfPass: rhythmSetPass(!rhythmPitchPass); break;
+        case rfBack: rhythmBack(); break;
+        case rfOctaveDown:
+        case rfOctaveUp:
+            if (rhythmPitchPass)
+            {
+                keyboardOctave(function == rfOctaveUp ? 1 : -1);
+                melodicLightUp();
+            }
+            break;
+        default: break;
+    }
+}
+
+void cPatternEditor::rhythmShowTitleBar()
+{
+    if (mtConfig.general.patternInfo != 0)
+        return;
+
+    snprintf(matrixTitleLeft,
+             sizeof(matrixTitleLeft),
+             "RHYTHM FIRST | Track %d",
+             trackerPattern.actualTrack + 1);
+    titleBar->setTitle(matrixTitleLeft);
+
+    const auto& tr = sequencer.getPatternToUI()->track[trackerPattern.actualTrack];
+    if (rhythmPitchPass && !rhythmNotesFirst &&
+        (rhythmPitchStep < 0 || rhythmPitchStep > tr.length || tr.step[rhythmPitchStep].note < 0))
+    {
+        rhythmPitchStep = rhythmFindNote(rhythmPitchStep, 1); // undo, other pattern or length
+    }
+    int total = 0;
+    int rank = 0;
+    for (int s = 0; s <= tr.length && s <= Sequencer::MAXSTEP; s++)
+    {
+        if (tr.step[s].note >= 0)
+        {
+            total++;
+            if (s == rhythmPitchStep)
+                rank = total;
+        }
+    }
+
+    char* out = rightTitleBarLabel;
+    const size_t len = sizeof(rightTitleBarLabel);
+    if (rhythmPitchPass && rhythmNotesFirst)
+    {
+        snprintf(out,
+                 len,
+                 "Notes : %d%s%s",
+                 rhythmListCount,
+                 rhythmListCount > 0 ? "  last " : "",
+                 rhythmListCount > 0 ? mtNotes[rhythmList[rhythmListCount - 1]] : "");
+    }
+    else if (rhythmPitchPass)
+    {
+        if (rank > 0)
+            snprintf(out, len, "Note %d/%d : %s", rank, total, mtNotes[tr.step[rhythmPitchStep].note]);
+        else
+            snprintf(out, len, "No note on this track");
+    }
+    else if (rhythmNotesFirst && rhythmListCount > 0)
+    {
+        snprintf(out,
+                 len,
+                 "Rhythm p%d : next %d/%d %s",
+                 rhythmPage + 1,
+                 rhythmListPos % rhythmListCount + 1,
+                 rhythmListCount,
+                 mtNotes[rhythmNextNote(false)]);
+    }
+    else
+    {
+        snprintf(out, len, "Rhythm p%d : %d notes", rhythmPage + 1, total);
+    }
+    titleBar->showRightLabel(true);
+    titleBar->setRightLabel(rightTitleBarLabel);
+}
+
+void cPatternEditor::rhythmLightUp()
+{
+    padsBacklight.clearGlobalPads(1, 1, 0);
+
+    const uint8_t front = mtConfig.values.padsLightFront;
+    const uint8_t mid = mtConfig.values.padsLightBack;
+    const uint8_t dim = mtConfig.values.padsLightBackDim;
+
+    const uint8_t track = trackerPattern.actualTrack;
+    const auto& tr = sequencer.getPatternToUI()->track[track];
+    const bool stopped = sequencer.isStop();
+    const int16_t playStep = stopped ? -1 : (int16_t)sequencer.ptrPlayer->track[track].actual_pos;
+    gamepadLastPlayStep = playStep;
+    if (stopped)
+        rhythmTakeOpen = false; // the next take gets its own undo revision
+
+    for (uint8_t i = 0; i < kMatrixStepsPerPage; i++)
+    {
+        const uint8_t row = i / kMatrixStepCols;
+        const uint8_t col = i % kMatrixStepCols;
+        const uint8_t pad = row * kMatrixCols + col;
+
+        if (rhythmPitchPass)
+        {
+            keyboardLightKey(pad,
+                             keyboardBase + (kMatrixRows - 1 - row) * kMatrixStepCols + col,
+                             keyboardHeldNote);
+            continue;
+        }
+
+        const int16_t stepIdx = rhythmPage * kMatrixStepsPerPage + i;
+        if (stepIdx > tr.length || stepIdx > Sequencer::MAXSTEP)
+            continue;
+        const bool onNote = tr.step[stepIdx].note >= 0;
+        if (onNote != (stepIdx == playStep)) // playhead = inverted pad
+            padsBacklight.setBackLayer(1, front, pad);
+    }
+
+    for (uint8_t row = 0; row < kMatrixRows - 1; row++)
+    {
+        for (uint8_t i = 0; i < 4; i++)
+        {
+            uint8_t level = 0;
+            switch (kRhythmFunctions[row][i])
+            {
+                case rfErase: level = rhythmErasing ? front : dim; break;
+                case rfPass: level = rhythmPitchPass ? front : mid; break;
+                case rfBack:
+                case rfOctaveDown:
+                case rfOctaveUp: level = rhythmPitchPass ? dim : 0; break;
+                default: break;
+            }
+            if (level > 0)
+                padsBacklight.setBackLayer(1, level, row * kMatrixCols + kMatrixStepCols + i);
+        }
+    }
+
+    for (uint8_t p = 0; p < kMatrixPages; p++)
+    {
+        if (p * kMatrixStepsPerPage > tr.length)
+            break;
+        padsBacklight.setBackLayer(1,
+                                   p == rhythmPage ? front : dim,
+                                   (kMatrixRows - 1) * kMatrixCols + kMatrixStepCols + p);
     }
 }

@@ -348,6 +348,8 @@ void cPatternEditor::showPattern(uint8_t forceShow, uint8_t shiftPressed)
         return;
     if (actualActionButtonsPage != 0)
         return;
+    if (melodicMode == kPadModeRhythm) // F1 shows the order of the passes
+        return;
 
     patternToShow = mtProject.values.actualPattern;
 
@@ -429,6 +431,8 @@ void cPatternEditor::showStep()
     if (actualActionButtonsPage != 0)
         return;
 
+    if (melodicMode == kPadModeRhythm) // F3 = Undo
+        return;
     if (melodicMode == kPadModeAlpha) // F3 selects the keyboard instead of the step jump
     {
         display.setControlText2(label[2], alphaZigzag ? "Zigzag" : "Normal");
@@ -1131,6 +1135,7 @@ void cPatternEditor::refreshFillStep()
 // the "Fill type" control, because the number of display controls is limited.
 static const char* const kPadModeNames[cPatternEditor::kPadModeCount] = { "Normal tracker",
                                                                           "Matrix",
+                                                                          "Rhythm First",
                                                                           "Alphanumeric",
                                                                           "Gamepad" };
 
@@ -1561,6 +1566,34 @@ void cPatternEditor::showActionButtonPage1Labels()
         display.refreshControl(label[i]);
     }
 
+    display.synchronizeRefresh();
+}
+
+// F1 order, F2 length, F3 undo, F4 redo, F5 to F8 tap
+void cPatternEditor::showActionButtonRhythmLabels()
+{
+    static const char* const kLabels[8] = { "Order", "Length", "Undo", "Redo",
+                                            "Tap",   "Tap",    "Tap",  "Tap" };
+
+    for (uint8_t i = 0; i < 8; i++)
+    {
+        display.setControlText(label[i], kLabels[i]);
+        display.setControlText2(label[i], "");
+        display.setControlColors(label[i], display.getTheme().activeLabelsColors);
+        display.setControlData(label[i], i < 2 ? &labelDataGreen : &labelDataRed);
+        display.setControlValue(label[i], i < 2 ? 1 : 0);
+        display.setControlStyle(
+          label[i],
+          controlStyleCenterX | controlStyleCenterY | controlStyleFont3 | controlStyleShow |
+            (display.getTheme().patternEditorBottomButtonsLines ? controlStyleSpecialFx : 0));
+        display.setControlStyle2(label[i],
+                                 controlStyleCenterX | controlStyleCenterY | controlStyleFont2);
+    }
+    display.setControlText2(label[0], rhythmNotesFirst ? "Notes 1st" : "Rhythm 1st");
+    showLength(1);
+
+    for (uint8_t i = 0; i < 8; i++)
+        display.refreshControl(label[i]);
     display.synchronizeRefresh();
 }
 

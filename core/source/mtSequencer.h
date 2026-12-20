@@ -906,6 +906,11 @@ class Sequencer
 
     void handleNoteOn(byte channel, byte pitch, int8_t volume, int16_t source);
     void handleNoteOff(byte channel, byte pitch, byte volume, int16_t source);
+
+    // Live tap on one track (Rhythm First mode): plays the note at once, as a fired step would,
+    // and returns the quantized step to write, -1 if the pattern is not playing. A tap ahead of
+    // its step silences the first pass of that step, so that the note does not sound twice.
+    int16_t tapNote(uint8_t track, int8_t note, uint8_t instrument);
     void updateTrackLengths(strPattern* pattern);
 
     uint8_t noMoreRecOpen();
@@ -1026,6 +1031,8 @@ class Sequencer
     uint8_t recMicrotiming();
     uint8_t recVelocity();
     uint8_t getDestRecordingStep(uint8_t track, bool quantize, bool noteOff = false);
+    volatile int16_t tapSkipStep = -1; // step not to fire on its next pass, -1 = none
+    volatile uint8_t tapSkipTrack = 0;
 
     uint8_t getNextArpNote(strPlayer::strPlayerTrack* playerRow);
 

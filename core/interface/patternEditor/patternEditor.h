@@ -405,6 +405,7 @@ class cPatternEditor : public ModuleBase
     {
         kPadModeNormal = 0,
         kPadModeMatrix,
+        kPadModeRhythm,
         kPadModeAlpha,
         kPadModeGamepad,
         kPadModeCount
@@ -473,6 +474,37 @@ class cPatternEditor : public ModuleBase
     void alphaToggleKeyboard();
     void alphaLightUp();
     void alphaShowTitleBar();
+
+    // Rhythm First mode: rhythm and pitches in two passes
+    static constexpr uint8_t kRhythmListSize = 64;
+    bool rhythmNotesFirst = false; // order, kept for the session
+    bool rhythmPitchPass = false;  // pass in progress: false = rhythm, true = pitches
+    uint8_t rhythmPage = 0;
+    int16_t rhythmPitchStep = -1;  // "rhythm first": note waiting for its pitch
+    int8_t rhythmList[kRhythmListSize] = {}; // "notes first": pitches, for the session of the mode
+    uint8_t rhythmListCount = 0;
+    uint8_t rhythmListPos = 0;
+    bool rhythmTakeOpen = false;  // one undo revision per rhythm take
+    bool rhythmPitchOpen = false; // one undo revision per pitch pass
+    bool rhythmErasing = false;   // erase pad held
+    int16_t rhythmErasePos = -1;
+    void rhythmEnter();
+    void rhythmSetPass(bool pitchPass);
+    void rhythmToggleOrder();
+    void rhythmTap(uint8_t button, uint8_t state);
+    void rhythmUndoRedo(bool undo);
+    void rhythmPadEvent(uint8_t pad, uint8_t state);
+    void rhythmToggleStep(uint16_t stepIdx);
+    void rhythmPitchKey(uint8_t pad, int8_t note);
+    void rhythmBack();
+    void rhythmErasePassed();
+    void rhythmOpenTake();
+    int8_t rhythmNextNote(bool consume);
+    int16_t rhythmFindNote(int16_t from, int8_t direction);
+    void rhythmLightUp();
+    void rhythmShowTitleBar();
+    void setActionButtonRhythmFunct();
+    void showActionButtonRhythmLabels();
 
     // Gamepad mode: the cursor is trackerPattern.actualStep, on the selected track
     int8_t gamepadNote = 60;          // next note to place, used by all the melodic modes
