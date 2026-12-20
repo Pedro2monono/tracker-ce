@@ -405,6 +405,7 @@ class cPatternEditor : public ModuleBase
     {
         kPadModeNormal = 0,
         kPadModeMatrix,
+        kPadModeAlpha,
         kPadModeGamepad,
         kPadModeCount
     };
@@ -414,7 +415,7 @@ class cPatternEditor : public ModuleBase
     strList padModeList = {};
     uint8_t getPadMode() const
     {
-        return matrixMode ? kPadModeMatrix : (gamepadMode ? kPadModeGamepad : kPadModeNormal);
+        return matrixMode ? (uint8_t)kPadModeMatrix : melodicMode;
     }
     void padModeListShow();
     void padModeListHide();
@@ -424,9 +425,57 @@ class cPatternEditor : public ModuleBase
     void showPadModeListControl();
     void hidePadModeListControl();
 
+    // Melodic modes: one at a time, on the selected track. These functions call the current one.
+    uint8_t melodicMode = 0; // a PadMode, 0 = none
+    void melodicExit();
+    void melodicPadEvent(uint8_t pad, uint8_t state);
+    void melodicEncoder(int16_t value);
+    void melodicArrow(uint8_t direction);
+    void melodicLightUp();
+    void melodicShowTitleBar();
+    void melodicAfterUndo();
+    void melodicReleaseHeld();
+
+    // chromatic keyboard shared by the melodic modes
+    int8_t keyboardBase = 48;     // lowest note, always a C
+    int8_t keyboardHeldPad = -1;  // note pad held
+    int8_t keyboardHeldNote = -1;
+    void keyboardInitBase();
+    void keyboardOctave(int8_t direction);
+    void keyboardNoteOn(uint8_t pad, int8_t note);
+    void keyboardNoteOff(uint8_t pad);
+    void keyboardLightKey(uint8_t pad, int note, int strongNote);
+
+    // Alphanumeric mode: the cursor is trackerPattern.actualStep
+    struct AlphaHistory
+    {
+        uint8_t step;
+        int8_t note; // content before the entry
+        uint8_t instrument;
+        bool wrote; // false = silence
+    };
+    static constexpr uint8_t kAlphaHistorySize = 64;
+    AlphaHistory alphaHistory[kAlphaHistorySize] = {};
+    uint8_t alphaHistoryHead = 0; // next free entry
+    uint8_t alphaHistoryCount = 0;
+    int16_t alphaHistoryTrack = -1;
+    int16_t alphaHistoryPattern = -1;
+    bool alphaZigzag = false;    // kept for the session
+    int8_t alphaPending = -1;    // note heard, not written yet
+    uint8_t alphaHeldGap = 0;    // gap pad held, 0 = none
+    bool alphaHeldGapUsed = false;
+    void alphaEnter();
+    void alphaPadEvent(uint8_t pad, uint8_t state);
+    int alphaNoteForPad(uint8_t row, uint8_t col);
+    void alphaInscribe(bool write, int8_t note, uint8_t gap);
+    void alphaBack();
+    void alphaClearStep();
+    void alphaToggleKeyboard();
+    void alphaLightUp();
+    void alphaShowTitleBar();
+
     // Gamepad mode: the cursor is trackerPattern.actualStep, on the selected track
-    bool gamepadMode = false;
-    int8_t gamepadNote = 60;          // next note to place
+    int8_t gamepadNote = 60;          // next note to place, used by all the melodic modes
     uint8_t gamepadInstr = 0;         // instrument of the next note to place
     bool gamepadPitchGroup = false;   // successive pitch moves on a step share one undo revision
     int8_t gamepadHeldChordPad = -1;  // chord pad held: the encoder browses all the chords
@@ -440,9 +489,9 @@ class cPatternEditor : public ModuleBase
     };
     uint8_t gamepadMessage = kGamepadNoMessage; // shown in the title bar until the next action
     bool gamepadAuditionOn = false;
+    bool gamepadAuditionHold = false; // lasts until the release, else 250 ms
     elapsedMillis gamepadAuditionTimer;
     void gamepadEnter();
-    void gamepadExit();
     void gamepadPadEvent(uint8_t pad, uint8_t state);
     void gamepadEncoder(int16_t value);
     void gamepadGoTo(int16_t stepIdx);
@@ -452,7 +501,8 @@ class cPatternEditor : public ModuleBase
     void gamepadSetChord(uint8_t chord, bool newRevision);
     bool gamepadStopPreview();
     void gamepadPreview(uint8_t track, uint16_t stepIdx);
-    void gamepadAudition();
+    void gamepadAudition(int8_t note);
+    void padNoteOn(int8_t note, bool hold);
     void gamepadAuditionStop();
     void gamepadAfterEdit();
     void gamepadLightUp();

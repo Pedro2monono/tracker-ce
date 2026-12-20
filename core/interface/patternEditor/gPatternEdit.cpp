@@ -429,6 +429,13 @@ void cPatternEditor::showStep()
     if (actualActionButtonsPage != 0)
         return;
 
+    if (melodicMode == kPadModeAlpha) // F3 selects the keyboard instead of the step jump
+    {
+        display.setControlText2(label[2], alphaZigzag ? "Zigzag" : "Normal");
+        display.refreshControl(label[2]);
+        return;
+    }
+
     sprintf(cStep, "%d", mtProject.values.patternEditStep);
 
     display.setControlText2(label[2], cStep);
@@ -1124,6 +1131,7 @@ void cPatternEditor::refreshFillStep()
 // the "Fill type" control, because the number of display controls is limited.
 static const char* const kPadModeNames[cPatternEditor::kPadModeCount] = { "Normal tracker",
                                                                           "Matrix",
+                                                                          "Alphanumeric",
                                                                           "Gamepad" };
 
 void cPatternEditor::showPadModeListControl()
@@ -1485,7 +1493,7 @@ void cPatternEditor::showActionButtonPage1Labels()
 {
     display.setControlText(label[0], "Pattern");
     display.setControlText(label[1], "Length");
-    display.setControlText(label[2], "Step jump");
+    display.setControlText(label[2], melodicMode == kPadModeAlpha ? "Keyboard" : "Step jump");
     display.setControlText(label[3], "Fill");
     display.setControlText(label[4], "Preview");
     display.setControlText(label[5], "Undo");
@@ -1722,8 +1730,8 @@ void cPatternEditor::showTitleBarPattern()
 
     if (matrixMode) // MATRIX PROTOTYPE (D-22): cTitlePattern is the base of the matrix title
         matrixShowTitleBar();
-    else if (gamepadMode)
-        gamepadShowTitleBar();
+    else if (melodicMode != 0)
+        melodicShowTitleBar();
     else
         titleBar->setTitle(cTitlePattern);
 }
@@ -1740,9 +1748,9 @@ void cPatternEditor::showActualParamOnBar(bool forceShow)
         matrixShowTitleBar();
         return;
     }
-    if (gamepadMode)
+    if (melodicMode != 0)
     {
-        gamepadShowTitleBar();
+        melodicShowTitleBar();
         return;
     }
 

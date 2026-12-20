@@ -57,6 +57,7 @@ static void functNextActionButtonPage();
 // pozostale
 static void functUndoRedo(uint8_t state, bool undo);
 static void functUndoRedoOnLeftRight(int8_t dir);
+static void functAlphaKeyboard();
 
 // step buttons
 static void functNote(uint8_t state);
@@ -216,7 +217,7 @@ void cPatternEditor::update()
 
     patternRefreshTimer = 0;
 
-    if (gamepadAuditionOn && gamepadAuditionTimer > 250)
+    if (gamepadAuditionOn && !gamepadAuditionHold && gamepadAuditionTimer > 250)
     {
         gamepadAuditionStop();
     }
@@ -260,7 +261,7 @@ void cPatternEditor::update()
     {
         // MATRIX PROTOTYPE: remove the playhead LED once the transport stops
         if ((matrixMode && matrixLastPlayheadPad >= 0) ||
-            (gamepadMode && gamepadLastPlayStep >= 0))
+            (melodicMode != 0 && gamepadLastPlayStep >= 0))
         {
             lightUpPadBoard();
         }
@@ -286,10 +287,10 @@ void cPatternEditor::update()
         matrixLightUp();
     }
 
-    if (gamepadMode && mtPopups.getStepPopupState() == stepPopupNone && fillState == 0 &&
+    if (melodicMode != 0 && mtPopups.getStepPopupState() == stepPopupNone && fillState == 0 &&
         sequencer.ptrPlayer->track[trackerPattern.actualTrack].actual_pos != gamepadLastPlayStep)
     {
-        gamepadLightUp();
+        melodicLightUp();
     }
 
     if (!refreshPlayheadOnScreen() && editMode)
@@ -412,7 +413,7 @@ void cPatternEditor::stop()
     padModeListHide();
     matrixMode = false; // MATRIX PROTOTYPE: leaving the module leaves the sub-mode
     gamepadAuditionStop();
-    gamepadMode = false;
+    melodicMode = 0;
 
     padsBacklight.clearGlobalPads(1, 1, 1);
 
@@ -1186,9 +1187,9 @@ void cPatternEditor::cancelPopups()
             matrixShowTitleBar();
             lightUpPadBoard();
         }
-        if (gamepadMode && !fillState)
+        if (melodicMode != 0 && !fillState)
         {
-            gamepadHeldChordPad = -1;
+            melodicReleaseHeld();
             // the instrument chosen in the native list becomes the one of the next notes
             if (popup_type == stepPopupInstr || popup_type == stepPopupOnlyMidiInstr ||
                 popup_type == stepPopupOnlySynthAndMidiInstr)
@@ -2126,11 +2127,11 @@ void functEncoder(int16_t value)
         return;
     }
 
-    if (PTE->gamepadMode && PTE->selectedPlace < 0 &&
+    if (PTE->melodicMode != 0 && PTE->selectedPlace < 0 &&
         !PTE->buttons->isButtonPressed(interfaceButtonPattern) &&
         mtPopups.getStepPopupState() == stepPopupNone)
     {
-        PTE->gamepadEncoder(value);
+        PTE->melodicEncoder(value);
         return;
     }
 
@@ -4287,8 +4288,8 @@ static void functUndoRedo(uint8_t state, bool undo)
         PTE->showLength();
         if (PTE->getPadMode() != cPatternEditor::kPadModeNormal)
             PTE->lightUpPadBoard(); // MATRIX PROTOTYPE: pads show the restored pattern
-        if (PTE->gamepadMode)
-            PTE->gamepadAfterEdit();
+        if (PTE->melodicMode != 0)
+            PTE->melodicAfterUndo();
     }
 }
 
@@ -4311,8 +4312,8 @@ static void functUndoRedoOnLeftRight(int8_t dir)
     PTE->showLength();
     if (PTE->getPadMode() != cPatternEditor::kPadModeNormal)
         PTE->lightUpPadBoard(); // MATRIX PROTOTYPE: pads show the restored pattern
-    if (PTE->gamepadMode)
-        PTE->gamepadAfterEdit();
+    if (PTE->melodicMode != 0)
+        PTE->melodicAfterUndo();
 }
 
 // ##############################################################################################
@@ -4402,9 +4403,9 @@ void cPatternEditor::lightUpPadBoard()
         matrixLightUp();
         return;
     }
-    if (gamepadMode && mtPopups.getStepPopupState() == stepPopupNone && fillState == 0)
+    if (melodicMode != 0 && mtPopups.getStepPopupState() == stepPopupNone && fillState == 0)
     {
-        gamepadLightUp();
+        melodicLightUp();
         return;
     }
 
@@ -4803,7 +4804,7 @@ static void functPads(uint8_t pad, uint8_t state, int16_t velo)
                 break;
         }
 
-        PTE->gamepadHeldChordPad = -1; // its release may end up here
+        PTE->melodicReleaseHeld(); // the release of a held pad may end up here
         PTE->lightUpPadBoard();
 
         return;
@@ -4812,9 +4813,9 @@ static void functPads(uint8_t pad, uint8_t state, int16_t velo)
     if (PTE->padModeListOpen)
         return;
 
-    if (PTE->gamepadMode && mtPopups.getStepPopupState() == stepPopupNone && PTE->fillState == 0)
+    if (PTE->melodicMode != 0 && mtPopups.getStepPopupState() == stepPopupNone && PTE->fillState == 0)
     {
-        PTE->gamepadPadEvent(pad, state);
+        PTE->melodicPadEvent(pad, state);
         return;
     }
 
@@ -5333,7 +5334,10 @@ void cPatternEditor::setActionButtonPage1Funct()
 
     ip->setButtonObj(interfaceButton0, functChangePattern);
     ip->setButtonObj(interfaceButton1, functChangePatternLength);
-    ip->setButtonObj(interfaceButton2, functChangePatternEditStep);
+    if (melodicMode == kPadModeAlpha)
+        ip->setButtonObj(interfaceButton2, buttonPress, functAlphaKeyboard);
+    else
+        ip->setButtonObj(interfaceButton2, functChangePatternEditStep);
 
     if (editMode)
     {
@@ -5933,7 +5937,7 @@ void cPatternEditor::padModeListShow()
     matrixHeldMask = 0;
     matrixCreatedMask = 0;
     matrixHeldEdited = false;
-    gamepadHeldChordPad = -1;
+    melodicReleaseHeld();
 
     padModeListOpen = true;
     padModeListPos = (getPadMode() == kPadModeNormal) ? padModeLast : (uint8_t)kPadModeNormal;
@@ -5967,19 +5971,21 @@ void cPatternEditor::padModeListConfirm()
 
     if (matrixMode)
         matrixExit();
-    if (gamepadMode)
-        gamepadExit();
+    if (melodicMode != 0)
+        melodicExit();
 
     if (mode == kPadModeMatrix)
         matrixEnter();
     if (mode == kPadModeGamepad)
         gamepadEnter();
+    if (mode == kPadModeAlpha)
+        alphaEnter();
 
     if (mode != kPadModeNormal)
         padModeLast = mode;
 }
 
-// Arrow keys of the mode list and of the Gamepad. Returns false when the native function must run.
+// Arrow keys of the mode list and of the melodic modes. Returns false when the native function must run.
 bool cPatternEditor::padModeArrow(uint8_t direction)
 {
     if (fillState > 0 || selectedPlace >= 0)
@@ -5992,21 +5998,12 @@ bool cPatternEditor::padModeArrow(uint8_t direction)
         return true;
     }
 
-    if (gamepadMode && mtPopups.getStepPopupState() == stepPopupNone &&
+    if (melodicMode != 0 && mtPopups.getStepPopupState() == stepPopupNone &&
         !buttons->isButtonPressed(interfaceButtonPattern))
     {
         // fixed directions, whatever the pattern arrangement; Shift + arrow is not used
         if (!buttons->isButtonPressed(interfaceButtonShift))
-        {
-            switch (direction)
-            {
-                case moveLeft: gamepadMove(-1); break;
-                case moveRight: gamepadMove(1); break;
-                case moveUp: gamepadPitch(1); break;
-                case moveDown: gamepadPitch(-1); break;
-                default: break;
-            }
-        }
+            melodicArrow(direction);
         return true;
     }
 
@@ -7215,6 +7212,18 @@ static bool gamepadInstrPlaysChords(uint8_t instr)
     return isSynthInstrument(instr) || isMidiInstrument(instr);
 }
 
+// removes a note and its chord, keeps the rest of the step
+static void melodicClearNote(Sequencer::strPattern::strTrack::strStep& step)
+{
+    step.note = Sequencer::STEP_NOTE_EMPTY;
+    int8_t slot = matrixFindFxSlot(step, Sequencer::strFxConsts::FX_TYPE_MIDI_CHORD);
+    if (slot >= 0)
+    {
+        step.fx[slot].type = Sequencer::strFxConsts::FX_TYPE_NONE;
+        step.fx[slot].value = 0;
+    }
+}
+
 // chord of a step, 0 = none
 static uint8_t gamepadStepChord(const Sequencer::strPattern::strTrack::strStep& step)
 {
@@ -7232,7 +7241,7 @@ void cPatternEditor::gamepadEnter()
     gamepadNote = matrixDefaultNote;
     gamepadInstr = matrixDefaultInstr;
 
-    gamepadMode = true;
+    melodicMode = kPadModeGamepad;
     gamepadPitchGroup = false;
     gamepadHeldChordPad = -1;
     gamepadLastPlayStep = -1;
@@ -7242,11 +7251,11 @@ void cPatternEditor::gamepadEnter()
     gamepadGoTo(trackerPattern.actualStep);
 }
 
-void cPatternEditor::gamepadExit()
+void cPatternEditor::melodicExit()
 {
     gamepadAuditionStop();
-    gamepadMode = false;
-    gamepadHeldChordPad = -1;
+    melodicMode = 0;
+    melodicReleaseHeld();
     padsBacklight.clearGlobalPads(1, 1, 0);
     showTitleBarPattern();
     showActualParamOnBar(true);
@@ -7274,8 +7283,8 @@ void cPatternEditor::gamepadGoTo(int16_t stepIdx)
 
     focusOnActual();
     refreshPattern();
-    gamepadShowTitleBar();
-    gamepadLightUp();
+    melodicShowTitleBar();
+    melodicLightUp();
 }
 
 void cPatternEditor::gamepadMove(int8_t delta)
@@ -7310,7 +7319,7 @@ void cPatternEditor::gamepadPitch(int8_t delta)
     if (!onNote)
     {
         gamepadShowTitleBar();
-        gamepadAudition();
+        gamepadAudition(gamepadNote);
         return;
     }
 
@@ -7345,13 +7354,7 @@ void cPatternEditor::gamepadToggleNote()
     else
     {
         // the chord goes with its note; the other FX, volume and microtiming stay (D-13)
-        step.note = Sequencer::STEP_NOTE_EMPTY;
-        int8_t slot = matrixFindFxSlot(step, Sequencer::strFxConsts::FX_TYPE_MIDI_CHORD);
-        if (slot >= 0)
-        {
-            step.fx[slot].type = Sequencer::strFxConsts::FX_TYPE_NONE;
-            step.fx[slot].value = 0;
-        }
+        melodicClearNote(step);
     }
     newFileManager.setActualPatternStructChanged();
     gamepadAfterEdit();
@@ -7488,10 +7491,19 @@ void cPatternEditor::gamepadPreview(uint8_t track, uint16_t stepIdx)
 }
 
 // Plays the next note to place, without writing it
-void cPatternEditor::gamepadAudition()
+void cPatternEditor::gamepadAudition(int8_t note)
 {
-    if (!gamepadStopPreview())
-        return;
+    if (gamepadStopPreview())
+        padNoteOn(note, false);
+}
+
+// Native manual note on the selected track. During playback it behaves like the pads of the
+// native green mode.
+void cPatternEditor::padNoteOn(int8_t note, bool hold)
+{
+    gamepadStopPreview();
+    if (sequencer.isRec())
+        return; // it would be recorded
 
     const uint8_t track = trackerPattern.actualTrack;
     const uint8_t stepIdx = trackerPattern.actualStep;
@@ -7502,11 +7514,12 @@ void cPatternEditor::gamepadAudition()
     const uint8_t savedEditMode = editMode;
     mtProject.values.lastUsedInstrument = gamepadInstrForTrack();
     editMode = 0;
-    sequencer.handleNoteOn(Sequencer::GRID_OUTSIDE_PATTERN, gamepadNote, -1, 0);
+    sequencer.handleNoteOn(Sequencer::GRID_OUTSIDE_PATTERN, note, -1, 0);
     editMode = savedEditMode;
     mtProject.values.lastUsedInstrument = savedInstrument;
 
     gamepadAuditionOn = true;
+    gamepadAuditionHold = hold;
     gamepadAuditionTimer = 0;
 }
 
@@ -7618,5 +7631,408 @@ void cPatternEditor::gamepadLightUp()
             if (level > 0)
                 padsBacklight.setBackLayer(1, level, row * kMatrixCols + kMatrixStepCols + i);
         }
+    }
+}
+
+// ##############################################################################################
+// ###############################   MELODIC MODES : COMMON PART    #############################
+// ##############################################################################################
+
+void cPatternEditor::melodicPadEvent(uint8_t pad, uint8_t state)
+{
+    if (pad / kMatrixCols >= kMatrixRows || state == buttonHold)
+        return;
+    switch (melodicMode)
+    {
+        case kPadModeGamepad: gamepadPadEvent(pad, state); break;
+        case kPadModeAlpha: alphaPadEvent(pad, state); break;
+        default: break;
+    }
+}
+
+void cPatternEditor::melodicEncoder(int16_t value)
+{
+    switch (melodicMode)
+    {
+        case kPadModeGamepad: gamepadEncoder(value); break;
+        case kPadModeAlpha:
+            if (value != 0)
+                gamepadMove(value > 0 ? 1 : -1);
+            break;
+        default: break;
+    }
+}
+
+void cPatternEditor::melodicArrow(uint8_t direction)
+{
+    if (melodicMode == kPadModeGamepad || melodicMode == kPadModeAlpha)
+    {
+        if (direction == moveLeft)
+            gamepadMove(-1);
+        if (direction == moveRight)
+            gamepadMove(1);
+    }
+    if (melodicMode == kPadModeGamepad)
+    {
+        if (direction == moveUp)
+            gamepadPitch(1);
+        if (direction == moveDown)
+            gamepadPitch(-1);
+    }
+}
+
+void cPatternEditor::melodicLightUp()
+{
+    switch (melodicMode)
+    {
+        case kPadModeGamepad: gamepadLightUp(); break;
+        case kPadModeAlpha: alphaLightUp(); break;
+        default: break;
+    }
+}
+
+void cPatternEditor::melodicShowTitleBar()
+{
+    switch (melodicMode)
+    {
+        case kPadModeGamepad: gamepadShowTitleBar(); break;
+        case kPadModeAlpha: alphaShowTitleBar(); break;
+        default: break;
+    }
+}
+
+// native Undo / Redo: the pattern and the cursor were restored
+void cPatternEditor::melodicAfterUndo()
+{
+    alphaHistoryCount = 0; // its entries no longer match the pattern
+    gamepadGoTo(trackerPattern.actualStep);
+}
+
+// forgets the held pads, when their release will not reach the mode
+void cPatternEditor::melodicReleaseHeld()
+{
+    gamepadHeldChordPad = -1;
+    alphaHeldGap = 0;
+    if (keyboardHeldPad >= 0)
+        keyboardNoteOff(keyboardHeldPad);
+}
+
+// the octave of the current note ends up on the second octave of the keyboard
+void cPatternEditor::keyboardInitBase()
+{
+    keyboardBase = clamp<int>((gamepadNote / 12 - 1) * 12, 0, 96);
+}
+
+void cPatternEditor::keyboardOctave(int8_t direction)
+{
+    keyboardBase = clamp<int>(keyboardBase + 12 * direction, 0, 96);
+}
+
+void cPatternEditor::keyboardNoteOn(uint8_t pad, int8_t note)
+{
+    keyboardHeldPad = pad;
+    keyboardHeldNote = note;
+    padNoteOn(note, true);
+}
+
+void cPatternEditor::keyboardNoteOff(uint8_t pad)
+{
+    if (pad != keyboardHeldPad)
+        return;
+    keyboardHeldPad = -1;
+    keyboardHeldNote = -1;
+    gamepadAuditionStop();
+}
+
+// C = mid level, other white keys = dim, black keys = dark, strongNote = strong
+void cPatternEditor::keyboardLightKey(uint8_t pad, int note, int strongNote)
+{
+    static constexpr uint16_t kWhiteKeys = 0b101010110101; // bit 0 = C
+    if (note < 0 || note > Sequencer::STEP_NOTE_MAX)
+        return;
+    uint8_t level = 0;
+    if (note == strongNote)
+        level = mtConfig.values.padsLightFront;
+    else if (note % 12 == 0)
+        level = mtConfig.values.padsLightBack;
+    else if (kWhiteKeys & (1 << (note % 12)))
+        level = mtConfig.values.padsLightBackDim;
+    if (level > 0)
+        padsBacklight.setBackLayer(1, level, pad);
+}
+
+// ##############################################################################################
+// ###############################           ALPHANUMERIC           #############################
+// ##############################################################################################
+// Columns 0-2, rows 0-2 = gaps of 1 to 9 steps. Row 3 = octave -, back, octave +.
+// Normal keyboard = columns 3-11. Zigzag keyboard = columns 5-11, from the right.
+// Tap a gap = writes the last note heard, then moves. Hold a gap = every note played is written.
+
+static constexpr uint8_t kAlphaGapCols = 3;
+
+static void functAlphaKeyboard()
+{
+    PTE->alphaToggleKeyboard();
+}
+
+void cPatternEditor::alphaEnter()
+{
+    alphaPending = -1;
+    alphaHeldGap = 0;
+    alphaHistoryCount = 0;
+    gamepadEnter(); // same cursor, note and instrument
+    keyboardInitBase();
+
+    melodicMode = kPadModeAlpha;
+    matrixRefreshActionButtons();
+    melodicShowTitleBar();
+    melodicLightUp();
+}
+
+void cPatternEditor::alphaToggleKeyboard()
+{
+    melodicReleaseHeld();
+    alphaZigzag = !alphaZigzag;
+    showStep();
+    display.synchronizeRefresh();
+    melodicLightUp();
+}
+
+// note of a pad of the keyboard, -1 = empty pad
+int cPatternEditor::alphaNoteForPad(uint8_t row, uint8_t col)
+{
+    int offset = -1;
+    if (!alphaZigzag)
+    {
+        offset = (kMatrixRows - 1 - row) * 9 + (col - kAlphaGapCols);
+    }
+    else if (col >= 5)
+    {
+        // pairs of rows: C to C, two fingers, going up to the left
+        const bool upper = (row % 2) == 0;
+        if (upper && col == 5)
+            return -1;
+        offset = 2 * (kMatrixCols - 1 - col) + (upper ? 1 : 0) + (row < 2 ? 12 : 0);
+    }
+    if (offset < 0 || keyboardBase + offset > Sequencer::STEP_NOTE_MAX)
+        return -1;
+    return keyboardBase + offset;
+}
+
+// One entry at the cursor (a note, a note off, or nothing), then the cursor moves by the gap
+void cPatternEditor::alphaInscribe(bool write, int8_t note, uint8_t gap)
+{
+    const uint8_t track = trackerPattern.actualTrack;
+    auto& tr = sequencer.getPatternToUI()->track[track];
+    const int16_t stepIdx = trackerPattern.actualStep;
+    auto& step = tr.step[stepIdx];
+
+    if (alphaHistoryTrack != track || alphaHistoryPattern != mtProject.values.actualPattern)
+    {
+        alphaHistoryCount = 0;
+        alphaHistoryTrack = track;
+        alphaHistoryPattern = mtProject.values.actualPattern;
+    }
+    alphaHistory[alphaHistoryHead] = { (uint8_t)stepIdx, step.note, step.instrument, write };
+    alphaHistoryHead = (alphaHistoryHead + 1) % kAlphaHistorySize;
+    if (alphaHistoryCount < kAlphaHistorySize)
+        alphaHistoryCount++;
+
+    if (write)
+    {
+        newFileManager.storePatternUndoRevision();
+        step.note = note;
+        if (note >= 0)
+        {
+            step.instrument = gamepadInstrForTrack();
+            gamepadNote = note;
+        }
+        newFileManager.setActualPatternStructChanged();
+    }
+
+    gamepadGoTo((stepIdx + gap) % (std::min<int>(tr.length, Sequencer::MAXSTEP) + 1));
+}
+
+// Back: cancels the last entry and returns to its step
+void cPatternEditor::alphaBack()
+{
+    if (alphaHistoryTrack != trackerPattern.actualTrack ||
+        alphaHistoryPattern != mtProject.values.actualPattern)
+    {
+        alphaHistoryCount = 0;
+    }
+    if (alphaHistoryCount == 0)
+        return;
+
+    alphaHistoryHead = (alphaHistoryHead + kAlphaHistorySize - 1) % kAlphaHistorySize;
+    alphaHistoryCount--;
+    const AlphaHistory entry = alphaHistory[alphaHistoryHead];
+
+    if (entry.wrote)
+    {
+        auto& step =
+          sequencer.getPatternToUI()->track[trackerPattern.actualTrack].step[entry.step];
+        newFileManager.storePatternUndoRevision();
+        step.note = entry.note;
+        step.instrument = entry.instrument;
+        newFileManager.setActualPatternStructChanged();
+    }
+    gamepadGoTo(entry.step);
+}
+
+void cPatternEditor::alphaClearStep()
+{
+    auto& step = sequencer.getPatternToUI()
+                   ->track[trackerPattern.actualTrack]
+                   .step[trackerPattern.actualStep];
+    if (step.note == Sequencer::STEP_NOTE_EMPTY)
+        return;
+    newFileManager.storePatternUndoRevision();
+    melodicClearNote(step);
+    newFileManager.setActualPatternStructChanged();
+    gamepadGoTo(trackerPattern.actualStep);
+}
+
+void cPatternEditor::alphaPadEvent(uint8_t pad, uint8_t state)
+{
+    const uint8_t row = pad / kMatrixCols;
+    const uint8_t col = pad % kMatrixCols;
+    const bool shift = buttons->isButtonPressed(interfaceButtonShift);
+
+    if (col >= kAlphaGapCols) // keyboard
+    {
+        if (state == buttonRelease)
+        {
+            keyboardNoteOff(pad);
+            melodicLightUp();
+            return;
+        }
+        const int note = alphaNoteForPad(row, col);
+        if (note < 0)
+            return;
+        keyboardNoteOn(pad, note);
+        if (alphaHeldGap > 0)
+        {
+            alphaHeldGapUsed = true;
+            alphaPending = -1;
+            alphaInscribe(true, note, alphaHeldGap);
+        }
+        else
+        {
+            alphaPending = note;
+            melodicShowTitleBar();
+            melodicLightUp();
+        }
+        return;
+    }
+
+    if (row < 3) // gaps
+    {
+        const uint8_t gap = row * 3 + col + 1;
+        if (state == buttonPress)
+        {
+            if (shift)
+            {
+                // note off; a note heard but not written stays pending
+                alphaInscribe(true, Sequencer::STEP_NOTE_OFF_DEFAULT, gap);
+                return;
+            }
+            alphaHeldGap = gap;
+            alphaHeldGapUsed = false;
+            melodicLightUp();
+        }
+        else if (gap == alphaHeldGap)
+        {
+            alphaHeldGap = 0;
+            if (alphaHeldGapUsed)
+            {
+                melodicLightUp();
+                return;
+            }
+            const int8_t note = alphaPending;
+            alphaPending = -1; // a note is written once: the next tap is a silence
+            alphaInscribe(note >= 0, note, gap);
+        }
+        return;
+    }
+
+    if (state != buttonPress)
+        return;
+    if (col == 1)
+    {
+        if (shift)
+            alphaClearStep();
+        else
+            alphaBack();
+        return;
+    }
+    keyboardOctave(col == 0 ? -1 : 1);
+    melodicShowTitleBar();
+    melodicLightUp();
+}
+
+// right = "Step 37/64 : E3 (C4)", the note heard and not written yet is in brackets
+void cPatternEditor::alphaShowTitleBar()
+{
+    if (mtConfig.general.patternInfo != 0)
+        return;
+
+    snprintf(matrixTitleLeft,
+             sizeof(matrixTitleLeft),
+             "ALPHANUM | Track %d",
+             trackerPattern.actualTrack + 1);
+    titleBar->setTitle(matrixTitleLeft);
+
+    const auto& tr = sequencer.getPatternToUI()->track[trackerPattern.actualTrack];
+    const int8_t note = tr.step[clamp<int>(trackerPattern.actualStep, 0, Sequencer::MAXSTEP)].note;
+    const char* stepText = "---";
+    if (note >= 0)
+        stepText = mtNotes[note];
+    else if (note != Sequencer::STEP_NOTE_EMPTY)
+        stepText = "OFF";
+
+    char pending[10] = "";
+    if (alphaPending >= 0)
+        snprintf(pending, sizeof(pending), " (%s)", mtNotes[alphaPending]);
+
+    snprintf(rightTitleBarLabel,
+             sizeof(rightTitleBarLabel),
+             "Step %d/%d : %s%s",
+             trackerPattern.actualStep + 1,
+             tr.length + 1,
+             stepText,
+             pending);
+    titleBar->showRightLabel(true);
+    titleBar->setRightLabel(rightTitleBarLabel);
+}
+
+void cPatternEditor::alphaLightUp()
+{
+    padsBacklight.clearGlobalPads(1, 1, 0);
+
+    const uint8_t front = mtConfig.values.padsLightFront;
+    const uint8_t mid = mtConfig.values.padsLightBack;
+    const uint8_t dim = mtConfig.values.padsLightBackDim;
+
+    gamepadLastPlayStep =
+      sequencer.isStop()
+        ? -1
+        : (int16_t)sequencer.ptrPlayer->track[trackerPattern.actualTrack].actual_pos;
+
+    for (uint8_t gap = 1; gap <= 9; gap++)
+    {
+        const uint8_t pad = ((gap - 1) / 3) * kMatrixCols + (gap - 1) % 3;
+        padsBacklight.setBackLayer(1, gap == alphaHeldGap ? front : dim, pad);
+    }
+    const uint8_t lastRow = (kMatrixRows - 1) * kMatrixCols;
+    padsBacklight.setBackLayer(1, dim, lastRow);
+    padsBacklight.setBackLayer(1, alphaHistoryCount > 0 ? mid : dim, lastRow + 1);
+    padsBacklight.setBackLayer(1, dim, lastRow + 2);
+
+    const int strongNote = keyboardHeldNote >= 0 ? keyboardHeldNote : alphaPending;
+    for (uint8_t row = 0; row < kMatrixRows; row++)
+    {
+        for (uint8_t col = kAlphaGapCols; col < kMatrixCols; col++)
+            keyboardLightKey(row * kMatrixCols + col, alphaNoteForPad(row, col), strongNote);
     }
 }
