@@ -484,8 +484,26 @@ void checkConfig()
     else if (mtConfig.common.equalSliceNumber > 48)
         mtConfig.common.equalSliceNumber = 8;
 
+#ifdef PLATFORM_IMX
+    if (mtConfig.common.usbAudioMode >= 6)
+        mtConfig.common.usbAudioMode = 0;
+#else
     if (mtConfig.common.usbAudioMode >= 4)
         mtConfig.common.usbAudioMode = 0;
+#endif
+
+    if (mtConfig.common.usbSpeedMode >= 2)
+        mtConfig.common.usbSpeedMode = 0;
+
+#ifdef PLATFORM_IMX
+    if (mtConfig.common.usbSpeedMode == 1)
+    {
+        if (mtConfig.common.usbAudioMode == 3)
+            mtConfig.common.usbAudioMode = 2;
+        else if (mtConfig.common.usbAudioMode == 5)
+            mtConfig.common.usbAudioMode = 4;
+    }
+#endif
 
     for (uint8_t i = 0; i < strMtConfig::strCommonValues::kMatrixLayerSlots; i++)
     {
@@ -611,6 +629,7 @@ void resetConfig()
     {
         mtConfig.common.matrixLayers[i] = i;
     }
+    mtConfig.common.usbSpeedMode = 0;
 }
 
 uint16_t sizes[10];

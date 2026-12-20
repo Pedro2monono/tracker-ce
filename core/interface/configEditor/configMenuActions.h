@@ -38,5 +38,8 @@ void resetConfigShowPopup();
 void usbStorageEnter();
 void usbAudioChange();
 void resetMatrixLayers();
+#ifdef PLATFORM_IMX
+void usbSpeedChange();
+#endif
 
 #endif /* INTERFACE_CONFIGEDITOR_CONFIGMENUACTIONS_H_ */
