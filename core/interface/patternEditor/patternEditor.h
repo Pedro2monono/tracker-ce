@@ -475,6 +475,8 @@ class cPatternEditor : public ModuleBase
         uint8_t step;
         int8_t note; // content before the entry
         uint8_t instrument;
+        int8_t chordSlot; // FX slot that held a chord before the entry, -1 = none
+        uint8_t chordVal;
         bool wrote; // false = silence
     };
     static constexpr uint8_t kAlphaHistorySize = 64;
@@ -522,7 +524,10 @@ class cPatternEditor : public ModuleBase
     uint8_t rhythmLastTap = 0;
     int8_t rhythmHeldTap = -1;
     int16_t rhythmHeldStep = -1; // step written by the held tap
+    uint16_t rhythmHeldPattern = 0;
+    uint8_t rhythmHeldTrack = 0;
     bool rhythmShownStopped = true;
+    int8_t rhythmHeldTapKey() const;
     bool rhythmIsPerc(uint8_t instr);
     uint8_t rhythmSliceCount(uint8_t instr);
     bool rhythmCanPlay(uint8_t instr);

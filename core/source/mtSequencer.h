@@ -620,6 +620,7 @@ class Sequencer
         GRID_OUTSIDE_PATTERN = 20,
         GRID_INSIDE_PATTERN = 21,
         GRID_INSIDE_PATTERN_INSTRUMENT = 22,
+        GRID_PREVIEW_ONLY = 23,
     };
 
     struct strSelection selection, copySelection, pasteSelection;

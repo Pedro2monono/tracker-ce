@@ -2939,10 +2939,16 @@ AUDIO_CORE_FLASH void Sequencer::handleNoteOn(
 
     bool wasChangeInPattern = false;
     bool padInstrumentEdit = false;
+    bool previewOnly = false;
 
     if (channel == GRID_INSIDE_PATTERN_INSTRUMENT)
     {
         padInstrumentEdit = true;
+        channel = GRID_OUTSIDE_PATTERN;
+    }
+    else if (channel == GRID_PREVIEW_ONLY)
+    {
+        previewOnly = true;
         channel = GRID_OUTSIDE_PATTERN;
     }
 
@@ -2988,7 +2994,7 @@ AUDIO_CORE_FLASH void Sequencer::handleNoteOn(
             engine.setLastUsedVoice(sel->firstTrack);
         }
     }
-    else if (isRec())
+    else if (isRec() && !previewOnly)
     {
         const int maxTracks = getProjectMaxTracks();
         int8_t singleArmedTrack = getSingleArmedTrack();
@@ -3238,10 +3244,16 @@ void Sequencer::handleNoteOff(byte channel, // pochodzenie grida np. GRID_OUTSID
 
     bool wasChangeInPattern = false;
     bool padInstrumentEdit = false;
+    bool previewOnly = false;
 
     if (channel == GRID_INSIDE_PATTERN_INSTRUMENT)
     {
         padInstrumentEdit = true;
+        channel = GRID_OUTSIDE_PATTERN;
+    }
+    else if (channel == GRID_PREVIEW_ONLY)
+    {
+        previewOnly = true;
         channel = GRID_OUTSIDE_PATTERN;
     }
 
@@ -3266,7 +3278,7 @@ void Sequencer::handleNoteOff(byte channel, // pochodzenie grida np. GRID_OUTSID
             }
         }
     }
-    else if (isRec())
+    else if (isRec() && !previewOnly)
     {
         int8_t singleArmedTrack = getSingleArmedTrack();
         if (singleArmedTrack >= 0)

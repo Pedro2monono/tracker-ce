@@ -89,4 +89,50 @@ int main(){
  mode(0); CK(!PTE->gamepadAuditionOn); CK(L1[1]=="Pattern"&&L1[8]=="More"); CK(PTE->trackerPattern.actualTrack==2); tap(interfaceButtonRight); CK(PTE->trackerPattern.actualTrack==3); tap(interfaceButtonLeft);
  // module change closes everything
  mode(3); shiftPat(); PTE->stop(); CK(!PTE->padModeListOpen&&PTE->getPadMode()==0);
+ // ---- regressions: bugs 1-8
+ { using Fx=S::strFxConsts;
+  // 1a. Matrix held pad + page change must not erase note on new page
+  PTE->start(0); ui(); PTE->trackerPattern.actualTrack=0; for(int q=0;q<16;q++)pat()->track[q].length=63;
+  mode(1); wipe(); st(0).note=60; st(0).instrument=SY; st(32).note=64; st(32).instrument=SY;
+  pd(PAD(1,1)); pt(PAD(4,10)); pu(PAD(1,1)); CK(st(0).note==60&&st(32).note==64&&PTE->matrixHeldMask==0); pt(PAD(4,9));
+  // 1b. Matrix held pad + track change via arrow must not erase/edit note on new track
+  pat()->track[1].step[0].note=62; pat()->track[1].step[0].instrument=SY;
+  pd(PAD(1,1)); tap(interfaceButtonRight); pu(PAD(1,1)); CK(pat()->track[0].step[0].note==60&&pat()->track[1].step[0].note==62&&PTE->matrixHeldMask==0);
+  tap(interfaceButtonLeft); pd(PAD(1,1)); tap(interfaceButtonRight); jog(3); pu(PAD(1,1)); CK(pat()->track[1].step[0].note==62&&PTE->matrixHeldMask==0);
+  pat()->track[1].step[0].note=-1; PTE->trackerPattern.actualTrack=2;
+  // 7. LP Filter layer starts from 100 on first -1 notch, +1 past 100 frees the slot
+  wipe(); st(0).note=60; st(0).instrument=SY; pt(PAD(3,9)); CK(PTE->matrixLayer==8);
+  pd(PAD(1,1)); jog(1); CK(st(0).fx[1].type==0); jog(-1); CK(st(0).fx[1].type==Fx::FX_TYPE_FILTER_LOWPASS&&st(0).fx[1].value==100);
+  jog(-5); CK(st(0).fx[1].value==95); jog(6); CK(st(0).fx[1].type==0); pu(PAD(1,1)); pt(PAD(1,9));
+  // 2. Rhythm First: releasing F6 while Shift is held must not leave tap stuck
+  mode(2); wipe(); perc_=0; mtProject.values.synthPart[0].voiceCount=4; PTE->gamepadInstr=SY; PTE->rhythmSetPass(false);
+  sequencer.playPattern(); ticks(5); press(interfaceButton5); press(interfaceButtonShift); rel(interfaceButton5); rel(interfaceButtonShift);
+  sequencer.stop(); ui(); int cs=PTE->trackerPattern.actualStep; jog(1);
+  CK(PTE->rhythmHeldTap<0&&PTE->trackerPattern.actualStep==cs+1&&st(0).note==60);
+  // 3. Rhythm First: pattern change while tap is held must not overwrite new pattern
+  wipe(); sequencer.playPattern(); ticks(5); press(interfaceButton5); CK(st(0).note==60);
+  mtProject.values.actualPattern=2; st(0).note=72; jog(1); CK(st(0).note==72);
+  rel(interfaceButton5); mtProject.values.actualPattern=1; sequencer.stop(); ui();
+  // 4. Rhythm First: slice on FX-full step writes nothing and shows message
+  auto&B=mtProject.instrument[7]; B.isActive=1; strcpy(B.sample.file_name,"amen"); B.playMode=playModeSlice; B.sliceNumber=16; B.selectedSlice=4;
+  wipe(); PTE->rhythmTaps[2][0]={7,60,3}; PTE->rhythmLastTap=0;
+  st(0).fx[0]={Fx::FX_TYPE_ROLL,1}; st(0).fx[1]={Fx::FX_TYPE_GATE_LENGTH,20};
+  pt(PAD(1,1)); CK(st(0).note==-1&&R=="FX full : no room for the slice");
+  sequencer.playPattern(); ticks(5); tap(interfaceButton5); CK(st(0).note==-1&&R=="FX full : no room for the slice"); sequencer.stop(); ui();
+  PTE->rhythmTaps[2][0]={(uint8_t)SY,60,-1};
+  sequencer.playPattern(); ticks(5); press(interfaceButton5); CK(st(0).note==60&&st(0).instrument==SY);
+  tap(interfaceButtonRight); CK(st(0).instrument==SY&&st(0).fx[0].type==Fx::FX_TYPE_ROLL&&st(0).fx[1].type==Fx::FX_TYPE_GATE_LENGTH&&R=="FX full : no room for the slice");
+  rel(interfaceButton5); sequencer.stop(); ui(); B.isActive=0; perc_=-1; mtProject.values.synthPart[0].voiceCount=0;
+  for(int t=0;t<3;t++)PTE->rhythmTaps[2][t]={};
+  // 5. Alphanumeric: keyboard audible during live recording (sequencer.isRec()), without recording
+  mode(3); wipe(); PTE->gamepadInstr=SY; sequencer.recStart(); CK(sequencer.isRec());
+  ticks(5); ev.clear(); pt(PAD(4,4)); CK(count("ON")==1&&count("OFF")>=1&&cnt()==0);
+  sequencer.stop(); ui();
+  // 6. Alphanumeric: note written over a chord clears the chord, Back restores it
+  wipe(); st(0).note=60; st(0).instrument=SY; st(0).fx[1]={Fx::FX_TYPE_MIDI_CHORD,5};
+  pt(PAD(4,4)); pt(PAD(1,1)); CK(st(0).note==PTE->keyboardBase&&st(0).fx[1].type==0);
+  pt(PAD(4,2)); CK(st(0).note==60&&st(0).fx[1].type==Fx::FX_TYPE_MIDI_CHORD&&st(0).fx[1].value==5);
+  // 8. Config layout: usbSpeedMode precedes matrixLayers
+  CK(offsetof(strMtConfig::strCommonValues, usbSpeedMode) < offsetof(strMtConfig::strCommonValues, matrixLayers));
+  mode(0); }
  printf("\n%d controles OK, %d echecs\n",oks,fails); return fails; }

@@ -2,10 +2,10 @@ name: Build Tracker CE Firmware
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, matrix-proto ]
     tags: [ 'v*' ]
   pull_request:
-    branches: [ main ]
+    branches: [ main, matrix-proto ]
   workflow_dispatch:
 
 permissions:
@@ -13,6 +13,15 @@ permissions:
   pull-requests: write
 
 jobs:
+  padmodes-sim:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run padmodes-sim PC test bench
+        run: bash util/padmodes-sim/run.sh
+
   build-firmware:
     runs-on: ubuntu-22.04
     steps:

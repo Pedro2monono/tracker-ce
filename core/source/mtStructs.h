@@ -1187,11 +1187,12 @@ struct strMtConfig
 
         uint8_t usbAudioMode = 0;
 
+        uint8_t usbSpeedMode = 0;
+
         static constexpr uint8_t kMatrixLayerSlots = 12;
         static constexpr uint8_t kMatrixLayerOptionCount = 24;
         static constexpr uint8_t kMatrixLayerNone = 23;
         uint8_t matrixLayers[kMatrixLayerSlots] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 };
-        uint8_t usbSpeedMode = 0;
 
     } common;
 

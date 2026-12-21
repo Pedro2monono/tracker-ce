@@ -625,11 +625,11 @@ void resetConfig()
     // common ----------------------------------------
     mtConfig.common.equalSliceNumber = 8;
     mtConfig.common.usbAudioMode = 0;
+    mtConfig.common.usbSpeedMode = 0;
     for (uint8_t i = 0; i < strMtConfig::strCommonValues::kMatrixLayerSlots; i++)
     {
         mtConfig.common.matrixLayers[i] = i;
     }
-    mtConfig.common.usbSpeedMode = 0;
 }
 
 uint16_t sizes[10];

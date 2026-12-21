@@ -267,6 +267,23 @@ void cPatternEditor::update()
             matrixShowTitleBar();
     }
 
+    // Shift or a popup took the F keys over: the release of a rhythm tap did not reach it
+    if (rhythmHeldTap >= 0 && rhythmHeldTapKey() < 0)
+    {
+        const uint8_t btn = interfaceButton5 + rhythmHeldTap;
+        rhythmHeldTap = -1;
+        rhythmHeldStep = -1;
+        if (melodicMode == kPadModeRhythm)
+        {
+            if (!buttons->isButtonPressed(interfaceButtonShift))
+            {
+                display.setControlColors(label[btn], display.getTheme().activeLabelsColors);
+                display.refreshControl(label[btn]);
+            }
+            melodicShowTitleBar();
+        }
+    }
+
     // the F keys of the Matrix depend on the track (kit on tracks 1 to 4)
     if (matrixMode && matrixKitShownTrack != (matrixOnKit() ? trackerPattern.actualTrack : -1) &&
         mtPopups.getStepPopupState() == stepPopupNone &&
@@ -5995,6 +6012,9 @@ void cPatternEditor::matrixValidateStash()
     }
     matrixStashTrack = track;
     matrixStashPattern = pattern;
+    matrixHeldMask = 0;
+    matrixCreatedMask = 0;
+    matrixHeldEdited = false;
 
     // P-08 (simplified): default note/instrument = step under the cursor if it has a note,
     // otherwise the last step of the track that has one, otherwise native defaults.
@@ -6330,8 +6350,15 @@ void cPatternEditor::matrixPadEvent(uint8_t pad, uint8_t state)
             }
             else
             {
+                const uint8_t newPage = col - kMatrixStepCols;
                 matrixFollow = false;
-                matrixPage = col - kMatrixStepCols;
+                if (newPage != matrixPage)
+                {
+                    matrixPage = newPage;
+                    matrixHeldMask = 0;
+                    matrixCreatedMask = 0;
+                    matrixHeldEdited = false;
+                }
             }
             matrixShowTitleBar();
             matrixLightUp();
@@ -7122,8 +7149,20 @@ void cPatternEditor::matrixRangeFxEncoder(uint8_t fxType, int16_t maxVal, int16_
         int8_t slot = matrixAllocFxSlot(*tr, *step, fxType);
         if (slot < 0)
             continue;
+        const bool topDown = (fxType == Sequencer::strFxConsts::FX_TYPE_FILTER_LOWPASS);
         int16_t cur = matrixRangeFxValue(*step, fxType, maxVal);
-        int16_t next = clamp<int>(cur + value, -1, maxVal);
+        int16_t next;
+        if (topDown)
+        {
+            const int16_t absent = maxVal + 1;
+            const int16_t curTop = (cur < 0) ? absent : cur;
+            const int16_t nextTop = clamp<int>(curTop + value, 0, absent);
+            next = (nextTop >= absent) ? -1 : nextTop;
+        }
+        else
+        {
+            next = clamp<int>(cur + value, -1, maxVal);
+        }
         if (next == cur)
             continue;
 
@@ -7164,6 +7203,9 @@ void cPatternEditor::matrixRangeFxEncoder(uint8_t fxType, int16_t maxVal, int16_
 
 void cPatternEditor::matrixEncoder(int16_t value)
 {
+    matrixValidateStash();
+    if (matrixHeldMask == 0)
+        return;
     uint8_t rangeFxType = 0;
     int16_t rangeFxMax = 0;
     if (matrixRangeFxSpec(matrixLayer, rangeFxType, rangeFxMax))
@@ -7782,8 +7824,6 @@ void cPatternEditor::gamepadAudition(int8_t note)
 void cPatternEditor::padNoteOn(int8_t note, bool hold)
 {
     gamepadStopPreview();
-    if (sequencer.isRec())
-        return; // it would be recorded
 
     const uint8_t track = trackerPattern.actualTrack;
     const uint8_t stepIdx = trackerPattern.actualStep;
@@ -7794,7 +7834,7 @@ void cPatternEditor::padNoteOn(int8_t note, bool hold)
     const uint8_t savedEditMode = editMode;
     mtProject.values.lastUsedInstrument = gamepadInstrForTrack();
     editMode = 0;
-    sequencer.handleNoteOn(Sequencer::GRID_OUTSIDE_PATTERN, note, -1, 0);
+    sequencer.handleNoteOn(Sequencer::GRID_PREVIEW_ONLY, note, -1, 0);
     editMode = savedEditMode;
     mtProject.values.lastUsedInstrument = savedInstrument;
 
@@ -7947,7 +7987,12 @@ void cPatternEditor::melodicEncoder(int16_t value)
         case kPadModeRhythm:
             if (value == 0)
                 break;
-            if (melodicMode == kPadModeRhythm && rhythmHeldTap >= 0 && !rhythmNotesFirst)
+            if (melodicMode == kPadModeRhythm && rhythmHeldTap >= 0 && rhythmHeldTapKey() < 0)
+            {
+                rhythmHeldTap = -1;
+                rhythmHeldStep = -1;
+            }
+            if (melodicMode == kPadModeRhythm && rhythmHeldTapKey() >= 0 && !rhythmNotesFirst)
                 rhythmTapJog(value > 0 ? 1 : -1);
             else
                 melodicStepMove(value > 0 ? 1 : -1);
@@ -7971,7 +8016,12 @@ void cPatternEditor::melodicArrow(uint8_t direction)
         return;
     }
 
-    if (melodicMode == kPadModeRhythm && rhythmHeldTap >= 0 && !rhythmNotesFirst)
+    if (melodicMode == kPadModeRhythm && rhythmHeldTap >= 0 && rhythmHeldTapKey() < 0)
+    {
+        rhythmHeldTap = -1;
+        rhythmHeldStep = -1;
+    }
+    if (melodicMode == kPadModeRhythm && rhythmHeldTapKey() >= 0 && !rhythmNotesFirst)
     {
         rhythmTapInstrument((direction == moveUp || direction == moveLeft) ? -1 : 1);
         return;
@@ -8200,7 +8250,11 @@ void cPatternEditor::alphaInscribe(bool write, int8_t note, uint8_t gap)
         alphaHistoryTrack = track;
         alphaHistoryPattern = mtProject.values.actualPattern;
     }
-    alphaHistory[alphaHistoryHead] = { (uint8_t)stepIdx, step.note, step.instrument, write };
+    const int8_t chordSlot = matrixFindFxSlot(step, Sequencer::strFxConsts::FX_TYPE_MIDI_CHORD);
+    const uint8_t chordVal = (chordSlot >= 0) ? step.fx[chordSlot].value : 0;
+    alphaHistory[alphaHistoryHead] = {
+        (uint8_t)stepIdx, step.note, step.instrument, chordSlot, chordVal, write
+    };
     alphaHistoryHead = (alphaHistoryHead + 1) % kAlphaHistorySize;
     if (alphaHistoryCount < kAlphaHistorySize)
         alphaHistoryCount++;
@@ -8209,6 +8263,11 @@ void cPatternEditor::alphaInscribe(bool write, int8_t note, uint8_t gap)
     {
         newFileManager.storePatternUndoRevision();
         step.note = note;
+        if (chordSlot >= 0)
+        {
+            step.fx[chordSlot].type = Sequencer::strFxConsts::FX_TYPE_NONE;
+            step.fx[chordSlot].value = 0;
+        }
         if (note >= 0)
         {
             step.instrument = gamepadInstrForTrack();
@@ -8242,6 +8301,11 @@ void cPatternEditor::alphaBack()
         newFileManager.storePatternUndoRevision();
         step.note = entry.note;
         step.instrument = entry.instrument;
+        if (entry.chordSlot >= 0)
+        {
+            step.fx[entry.chordSlot].type = Sequencer::strFxConsts::FX_TYPE_MIDI_CHORD;
+            step.fx[entry.chordSlot].value = entry.chordVal;
+        }
         newFileManager.setActualPatternStructChanged();
     }
     gamepadGoTo(entry.step);
@@ -8710,27 +8774,57 @@ void cPatternEditor::rhythmTapInstrument(int8_t direction)
     rhythmTapAssign(sound);
 }
 
+int8_t cPatternEditor::rhythmHeldTapKey() const
+{
+    if (rhythmHeldTap < 0 || melodicMode != kPadModeRhythm || rhythmPitchPass ||
+        !buttons->isButtonPressed(interfaceButton5 + rhythmHeldTap))
+        return -1;
+    return rhythmHeldTap;
+}
+
 // new sound of the held tap. The hit it has just written follows.
 void cPatternEditor::rhythmTapAssign(const RhythmSound& sound)
 {
     rhythmTaps[trackerPattern.actualTrack][rhythmHeldTap] = sound;
+    bool fxFull = false;
     if (rhythmHeldStep >= 0)
     {
-        rhythmWriteSound(
-          sequencer.getPatternToUI()->track[trackerPattern.actualTrack].step[rhythmHeldStep], sound);
-        newFileManager.setActualPatternStructChanged();
-        refreshPattern();
-        melodicLightUp();
+        if (rhythmHeldPattern != mtProject.values.actualPattern ||
+            rhythmHeldTrack != trackerPattern.actualTrack)
+        {
+            rhythmHeldStep = -1;
+        }
+        else
+        {
+            auto& tr = sequencer.getPatternToUI()->track[trackerPattern.actualTrack];
+            if (rhythmHeldStep <= tr.length && rhythmHeldStep <= Sequencer::MAXSTEP)
+            {
+                auto& step = tr.step[rhythmHeldStep];
+                if (matrixCanWriteSound(tr, step, sound))
+                {
+                    rhythmWriteSound(step, sound);
+                    newFileManager.setActualPatternStructChanged();
+                    refreshPattern();
+                    melodicLightUp();
+                }
+                else
+                {
+                    fxFull = true;
+                }
+            }
+        }
     }
     rhythmAudition(sound);
     showActionButtonRhythmLabels();
     rhythmShowTap();
+    if (fxFull && mtConfig.general.patternInfo == 0)
+        titleBar->setRightLabel("FX full : no room for the slice");
 }
 
 // title while a tap is held: "F6 : Kick (PERC)", "F7 : break - slice 5/16", "F8 : hat - C5"
 void cPatternEditor::rhythmShowTap()
 {
-    if (mtConfig.general.patternInfo != 0 || rhythmHeldTap < 0)
+    if (mtConfig.general.patternInfo != 0 || rhythmHeldTapKey() < 0)
         return;
     const RhythmSound sound = rhythmTapSound(rhythmHeldTap);
     char key[4];
@@ -8951,23 +9045,38 @@ void cPatternEditor::rhythmTap(uint8_t button, uint8_t state)
         return;
     auto& step = tr.step[stepIdx];
 
+    bool fxFull = false;
     // a take adds to the track; "notes first" replaces the pitch of an occupied step
     if (step.note < 0 || rhythmNotesFirst)
     {
-        rhythmOpenTake();
-        if (step.note < 0)
-            rhythmWriteSound(step, sound);
-        step.note = sound.note;
-        rhythmHeldStep = stepIdx;
-        newFileManager.setActualPatternStructChanged();
-        refreshPattern();
+        if (step.note < 0 && !matrixCanWriteSound(tr, step, sound))
+        {
+            fxFull = true;
+        }
+        else
+        {
+            rhythmOpenTake();
+            if (step.note < 0)
+                rhythmWriteSound(step, sound);
+            step.note = sound.note;
+            rhythmHeldStep = stepIdx;
+            rhythmHeldPattern = mtProject.values.actualPattern;
+            rhythmHeldTrack = track;
+            newFileManager.setActualPatternStructChanged();
+            refreshPattern();
+        }
     }
     // one sound per step on a track
-    const bool taken = step.note != sound.note || step.instrument != sound.instr;
-    rhythmNextNote(true);
+    const bool taken = !fxFull && (step.note != sound.note || step.instrument != sound.instr);
+    if (!fxFull)
+        rhythmNextNote(true);
     melodicShowTitleBar();
     melodicLightUp();
-    if (taken && !rhythmNotesFirst && mtConfig.general.patternInfo == 0)
+    if (fxFull && mtConfig.general.patternInfo == 0)
+    {
+        titleBar->setRightLabel("FX full : no room for the slice");
+    }
+    else if (taken && !rhythmNotesFirst && mtConfig.general.patternInfo == 0)
     {
         snprintf(rightTitleBarLabel,
                  sizeof(rightTitleBarLabel),
@@ -8987,24 +9096,37 @@ void cPatternEditor::rhythmToggleStep(uint16_t stepIdx)
         return;
     auto& step = tr.step[stepIdx];
 
-    rhythmOpenTake();
     const bool place = step.note < 0;
+    bool fxFull = false;
     if (place)
     {
-        rhythmWriteSound(step, rhythmTapSound(rhythmLastTap));
-        rhythmNextNote(true);
+        const RhythmSound sound = rhythmTapSound(rhythmLastTap);
+        if (!matrixCanWriteSound(tr, step, sound))
+        {
+            fxFull = true;
+        }
+        else
+        {
+            rhythmOpenTake();
+            rhythmWriteSound(step, sound);
+            rhythmNextNote(true);
+            newFileManager.setActualPatternStructChanged();
+        }
     }
     else
     {
+        rhythmOpenTake();
         melodicClearNote(step);
+        newFileManager.setActualPatternStructChanged();
     }
-    newFileManager.setActualPatternStructChanged();
 
     trackerPattern.actualStep = stepIdx;
     refreshPattern();
     melodicShowTitleBar();
     melodicLightUp();
-    if (place)
+    if (fxFull && mtConfig.general.patternInfo == 0)
+        titleBar->setRightLabel("FX full : no room for the slice");
+    else if (place && !fxFull)
         gamepadPreview(track, stepIdx);
 }
 
